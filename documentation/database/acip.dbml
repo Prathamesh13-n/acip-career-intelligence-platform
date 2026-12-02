@@ -1,0 +1,488 @@
+﻿// ACIP database design (DBML)
+// Paste into https://dbdiagram.io/d to draw the ER diagram.
+// Conventions: id = internal integer PK, public_id = UUID used in the API.
+
+Enum exp_level { student fresher experienced }
+Enum skill_cat { programming framework cloud database devops soft_skill tool other }
+Enum verif_status { verified partially_verified not_yet_verified assessment_incomplete }
+Enum evidence_src { resume assessment interview project manual }
+Enum interview_kind { technical hr role_based }
+Enum difficulty { easy medium hard }
+Enum gen_source { ai fallback }
+Enum file_purpose { resume_upload resume_pdf project_file }
+Enum resume_src { built uploaded }
+Enum section_kind { personal summary objective education experience project certification achievement }
+Enum attempt_state { in_progress submitted abandoned }
+Enum interview_state { in_progress completed abandoned }
+Enum project_state { submitted analyzing analyzed failed }
+Enum evidence_kind { code readme tests structure explanation }
+Enum roadmap_state { active completed archived }
+Enum task_state { pending in_progress completed skipped }
+Enum task_kind { learn practice project assessment }
+Enum app_state { wishlist applied interview offer rejected withdrawn }
+Enum info_src { public_verified ai_generated }
+
+Table users {
+  id int [pk, increment]
+  public_id char(36) [unique, not null]
+  email varchar(255) [unique, not null]
+  password_hash varchar(255) [not null, note: 'Hashed, never plain text']
+  full_name varchar(150) [not null]
+  is_active boolean [not null, default: true]
+  github_user_id varchar(50) [unique]
+  github_username varchar(100)
+  github_token_enc text [note: 'Encrypted OAuth token']
+  last_login_at datetime
+  created_at datetime [not null, default: `now()`]
+  updated_at datetime [not null, default: `now()`]
+}
+
+Table candidate_profiles {
+  id int [pk, increment]
+  user_id int [unique, not null]
+  phone varchar(30)
+  location varchar(120)
+  headline varchar(200)
+  college varchar(200)
+  degree varchar(150)
+  graduation_year int
+  experience_level exp_level [not null, default: 'student']
+  years_experience decimal(4,1)
+  linkedin_url varchar(255)
+  created_at datetime [not null, default: `now()`]
+  updated_at datetime [not null, default: `now()`]
+}
+
+Table user_preferences {
+  id int [pk, increment]
+  user_id int [unique, not null]
+  preferred_job_types json
+  preferred_locations json
+  default_difficulty difficulty [default: 'medium']
+  email_notifications boolean [not null, default: true]
+  updated_at datetime [not null, default: `now()`]
+}
+
+Table stored_files {
+  id int [pk, increment]
+  public_id char(36) [unique, not null]
+  user_id int [not null]
+  original_name varchar(255) [not null]
+  content_type varchar(100) [not null]
+  size_bytes bigint [not null]
+  storage_bucket varchar(100) [not null]
+  storage_key varchar(500) [not null, note: 'Object key inside MinIO']
+  purpose file_purpose [not null]
+  checksum_sha256 char(64)
+  created_at datetime [not null, default: `now()`]
+  indexes { user_id }
+}
+
+Table skills {
+  id int [pk, increment]
+  name varchar(100) [unique, not null]
+  category skill_cat [not null]
+  aliases json [note: 'Other spellings, e.g. JS for JavaScript']
+  description varchar(300)
+  indexes { category }
+}
+
+Table resumes {
+  id int [pk, increment]
+  public_id char(36) [unique, not null]
+  user_id int [not null]
+  title varchar(200) [not null]
+  template_key varchar(50) [not null, default: 'classic']
+  target_job_title varchar(150)
+  source resume_src [not null, default: 'built']
+  file_id int [note: 'Uploaded or generated file, if any']
+  extracted_text longtext
+  created_at datetime [not null, default: `now()`]
+  updated_at datetime [not null, default: `now()`]
+  indexes { user_id }
+}
+
+Table resume_sections {
+  id int [pk, increment]
+  resume_id int [not null]
+  section_type section_kind [not null]
+  position int [not null, default: 0]
+  content json [not null]
+  updated_at datetime [not null, default: `now()`]
+  indexes { (resume_id, section_type) }
+}
+
+Table resume_skills {
+  id int [pk, increment]
+  resume_id int [not null]
+  skill_id int [not null]
+  raw_text varchar(150) [note: 'Exactly as written on the resume']
+  indexes { (resume_id, skill_id) [unique] }
+}
+
+Table resume_analyses {
+  id int [pk, increment]
+  public_id char(36) [unique, not null]
+  resume_id int [not null]
+  job_title varchar(150)
+  job_description longtext [not null]
+  ats_score decimal(5,2) [not null, note: 'Estimated score out of 100, not a real ATS result']
+  keyword_match_percent decimal(5,2)
+  matched_keywords json
+  missing_keywords json
+  formatting_issues json
+  suggestions json
+  created_at datetime [not null, default: `now()`]
+  indexes { resume_id }
+}
+
+Table digital_twins {
+  id int [pk, increment]
+  user_id int [unique, not null]
+  readiness_score decimal(5,2) [note: 'NULL until enough evidence exists']
+  last_recalculated_at datetime
+  created_at datetime [not null, default: `now()`]
+}
+
+Table skill_scores {
+  id int [pk, increment]
+  twin_id int [not null]
+  skill_id int [not null]
+  is_claimed boolean [not null, default: false]
+  proficiency decimal(5,2) [note: 'NULL = no evidence yet, NOT zero']
+  confidence decimal(4,3) [note: '0 to 1']
+  status verif_status [not null, default: 'not_yet_verified']
+  evidence_count int [not null, default: 0]
+  last_evaluated_at datetime
+  updated_at datetime [not null, default: `now()`]
+  indexes { (twin_id, skill_id) [unique] }
+}
+
+Table skill_score_history {
+  id int [pk, increment]
+  skill_score_id int [not null]
+  proficiency decimal(5,2)
+  confidence decimal(4,3)
+  status verif_status [not null]
+  reason varchar(255)
+  recorded_at datetime [not null, default: `now()`]
+  indexes { (skill_score_id, recorded_at) }
+}
+
+Table skill_evidence {
+  id int [pk, increment]
+  public_id char(36) [unique, not null]
+  skill_score_id int [not null]
+  source evidence_src [not null]
+  resume_id int
+  assessment_result_id int
+  interview_answer_id int
+  project_evidence_id int
+  score decimal(5,2)
+  weight decimal(4,3) [not null, default: 1.000]
+  summary varchar(500)
+  created_at datetime [not null, default: `now()`, note: 'Append-only. Never updated or deleted by normal flows']
+  indexes { skill_score_id }
+}
+
+Table assessments {
+  id int [pk, increment]
+  public_id char(36) [unique, not null]
+  user_id int [not null]
+  skill_id int [not null]
+  resume_id int
+  title varchar(200) [not null]
+  difficulty difficulty [not null, default: 'medium']
+  questions json [not null]
+  generated_by gen_source [not null]
+  created_at datetime [not null, default: `now()`]
+  indexes { (user_id, skill_id) }
+}
+
+Table assessment_attempts {
+  id int [pk, increment]
+  public_id char(36) [unique, not null]
+  assessment_id int [not null]
+  user_id int [not null]
+  status attempt_state [not null, default: 'in_progress']
+  answers json
+  started_at datetime [not null, default: `now()`]
+  submitted_at datetime
+  indexes { assessment_id }
+}
+
+Table assessment_results {
+  id int [pk, increment]
+  attempt_id int [unique, not null]
+  score decimal(5,2) [not null]
+  max_score decimal(5,2) [not null]
+  result_status verif_status [not null]
+  feedback text
+  evaluation_details json
+  evaluated_at datetime [not null, default: `now()`]
+}
+
+Table interviews {
+  id int [pk, increment]
+  public_id char(36) [unique, not null]
+  user_id int [not null]
+  kind interview_kind [not null]
+  target_role varchar(150)
+  experience_level exp_level [not null]
+  difficulty difficulty [not null]
+  status interview_state [not null, default: 'in_progress']
+  overall_score decimal(5,2)
+  report json
+  started_at datetime [not null, default: `now()`]
+  completed_at datetime
+  indexes { (user_id, started_at) }
+}
+
+Table interview_questions {
+  id int [pk, increment]
+  interview_id int [not null]
+  parent_question_id int [note: 'Set when this is a follow-up question']
+  sequence_no int [not null]
+  category varchar(60)
+  question_text text [not null]
+  skill_id int
+  generated_by gen_source [not null]
+  created_at datetime [not null, default: `now()`]
+  indexes { (interview_id, sequence_no) [unique] }
+}
+
+Table interview_answers {
+  id int [pk, increment]
+  question_id int [unique, not null]
+  answer_text text [not null]
+  score decimal(5,2)
+  feedback text
+  strengths json
+  improvements json
+  answered_at datetime [not null, default: `now()`]
+}
+
+Table projects {
+  id int [pk, increment]
+  public_id char(36) [unique, not null]
+  user_id int [not null]
+  name varchar(200) [not null]
+  repo_url varchar(500) [not null]
+  repo_owner varchar(100)
+  repo_name varchar(150)
+  description text
+  primary_language varchar(60)
+  technologies json
+  status project_state [not null, default: 'submitted']
+  candidate_explanation text
+  analyzed_at datetime
+  created_at datetime [not null, default: `now()`]
+  indexes { (user_id, repo_url) [unique] }
+}
+
+Table project_evidence {
+  id int [pk, increment]
+  project_id int [not null]
+  skill_id int [not null]
+  kind evidence_kind [not null]
+  strength decimal(4,3) [not null, note: '0 to 1. README mentions alone score low']
+  details text
+  file_path varchar(500)
+  created_at datetime [not null, default: `now()`]
+  indexes { (project_id, skill_id) }
+}
+
+Table career_goals {
+  id int [pk, increment]
+  public_id char(36) [unique, not null]
+  user_id int [not null]
+  target_role varchar(150) [not null]
+  is_primary boolean [not null, default: false]
+  target_date date
+  created_at datetime [not null, default: `now()`]
+  indexes { user_id }
+}
+
+Table roadmaps {
+  id int [pk, increment]
+  public_id char(36) [unique, not null]
+  user_id int [not null]
+  career_goal_id int [not null]
+  title varchar(200) [not null]
+  version int [not null, default: 1]
+  status roadmap_state [not null, default: 'active']
+  skill_gaps json
+  generated_by gen_source [not null]
+  created_at datetime [not null, default: `now()`]
+  updated_at datetime [not null, default: `now()`]
+  indexes { (user_id, status) }
+}
+
+Table roadmap_tasks {
+  id int [pk, increment]
+  roadmap_id int [not null]
+  skill_id int
+  week_number int [not null]
+  sort_order int [not null, default: 0]
+  title varchar(200) [not null]
+  description text
+  kind task_kind [not null]
+  resource_url varchar(500)
+  status task_state [not null, default: 'pending']
+  completed_at datetime
+  indexes { (roadmap_id, week_number) }
+}
+
+Table companies {
+  id int [pk, increment]
+  public_id char(36) [unique, not null]
+  name varchar(150) [unique, not null]
+  industry varchar(100)
+  website varchar(255)
+  headquarters varchar(150)
+  description text
+  info_source info_src [not null, default: 'public_verified']
+  source_url varchar(500)
+  verified_at datetime
+}
+
+Table company_roles {
+  id int [pk, increment]
+  company_id int [not null]
+  title varchar(150) [not null]
+  level varchar(60)
+  description text
+  info_source info_src [not null, default: 'public_verified']
+  indexes { (company_id, title) [unique] }
+}
+
+Table jobs {
+  id int [pk, increment]
+  public_id char(36) [unique, not null]
+  company_id int
+  title varchar(200) [not null]
+  company_name varchar(150) [not null]
+  location varchar(150)
+  job_type varchar(50)
+  experience_level exp_level
+  description longtext
+  apply_url varchar(500)
+  source varchar(100) [note: 'Where the listing came from']
+  is_active boolean [not null, default: true]
+  posted_at datetime
+  created_at datetime [not null, default: `now()`]
+  indexes { (is_active, posted_at) }
+}
+
+Table job_skills {
+  id int [pk, increment]
+  job_id int [not null]
+  skill_id int [not null]
+  is_required boolean [not null, default: true]
+  indexes { (job_id, skill_id) [unique] }
+}
+
+Table job_matches {
+  id int [pk, increment]
+  user_id int [not null]
+  job_id int [not null]
+  match_score decimal(5,2) [not null]
+  matched_skills json
+  missing_skills json
+  calculated_at datetime [not null, default: `now()`]
+  indexes { (user_id, job_id) [unique] }
+}
+
+Table saved_jobs {
+  id int [pk, increment]
+  user_id int [not null]
+  job_id int [not null]
+  saved_at datetime [not null, default: `now()`]
+  indexes { (user_id, job_id) [unique] }
+}
+
+Table job_applications {
+  id int [pk, increment]
+  public_id char(36) [unique, not null]
+  user_id int [not null]
+  job_id int [note: 'NULL for jobs found outside ACIP']
+  job_title varchar(200) [not null]
+  company_name varchar(150) [not null]
+  status app_state [not null, default: 'wishlist']
+  applied_on date
+  notes text
+  updated_at datetime [not null, default: `now()`]
+  indexes { (user_id, status) }
+}
+
+Table preparation_plans {
+  id int [pk, increment]
+  public_id char(36) [unique, not null]
+  user_id int [not null]
+  company_id int [not null]
+  company_role_id int
+  plan json
+  practice_questions json [note: 'AI-generated practice. NOT real company interview questions']
+  progress_percent decimal(5,2) [not null, default: 0]
+  created_at datetime [not null, default: `now()`]
+  updated_at datetime [not null, default: `now()`]
+  indexes { (user_id, company_id) }
+}
+
+Ref: candidate_profiles.user_id - users.id [delete: cascade]
+Ref: user_preferences.user_id - users.id [delete: cascade]
+Ref: digital_twins.user_id - users.id [delete: cascade]
+Ref: stored_files.user_id > users.id [delete: cascade]
+
+Ref: resumes.user_id > users.id [delete: cascade]
+Ref: resumes.file_id > stored_files.id [delete: set null]
+Ref: resume_sections.resume_id > resumes.id [delete: cascade]
+Ref: resume_skills.resume_id > resumes.id [delete: cascade]
+Ref: resume_skills.skill_id > skills.id
+Ref: resume_analyses.resume_id > resumes.id [delete: cascade]
+
+Ref: skill_scores.twin_id > digital_twins.id [delete: cascade]
+Ref: skill_scores.skill_id > skills.id
+Ref: skill_score_history.skill_score_id > skill_scores.id [delete: cascade]
+Ref: skill_evidence.skill_score_id > skill_scores.id [delete: cascade]
+Ref: skill_evidence.resume_id > resumes.id [delete: set null]
+Ref: skill_evidence.assessment_result_id > assessment_results.id [delete: set null]
+Ref: skill_evidence.interview_answer_id > interview_answers.id [delete: set null]
+Ref: skill_evidence.project_evidence_id > project_evidence.id [delete: set null]
+
+Ref: assessments.user_id > users.id [delete: cascade]
+Ref: assessments.skill_id > skills.id
+Ref: assessments.resume_id > resumes.id [delete: set null]
+Ref: assessment_attempts.assessment_id > assessments.id [delete: cascade]
+Ref: assessment_attempts.user_id > users.id [delete: cascade]
+Ref: assessment_results.attempt_id - assessment_attempts.id [delete: cascade]
+
+Ref: interviews.user_id > users.id [delete: cascade]
+Ref: interview_questions.interview_id > interviews.id [delete: cascade]
+Ref: interview_questions.parent_question_id > interview_questions.id [delete: set null]
+Ref: interview_questions.skill_id > skills.id [delete: set null]
+Ref: interview_answers.question_id - interview_questions.id [delete: cascade]
+
+Ref: projects.user_id > users.id [delete: cascade]
+Ref: project_evidence.project_id > projects.id [delete: cascade]
+Ref: project_evidence.skill_id > skills.id
+
+Ref: career_goals.user_id > users.id [delete: cascade]
+Ref: roadmaps.user_id > users.id [delete: cascade]
+Ref: roadmaps.career_goal_id > career_goals.id [delete: cascade]
+Ref: roadmap_tasks.roadmap_id > roadmaps.id [delete: cascade]
+Ref: roadmap_tasks.skill_id > skills.id [delete: set null]
+
+Ref: company_roles.company_id > companies.id [delete: cascade]
+Ref: jobs.company_id > companies.id [delete: set null]
+Ref: job_skills.job_id > jobs.id [delete: cascade]
+Ref: job_skills.skill_id > skills.id
+Ref: job_matches.user_id > users.id [delete: cascade]
+Ref: job_matches.job_id > jobs.id [delete: cascade]
+Ref: saved_jobs.user_id > users.id [delete: cascade]
+Ref: saved_jobs.job_id > jobs.id [delete: cascade]
+Ref: job_applications.user_id > users.id [delete: cascade]
+Ref: job_applications.job_id > jobs.id [delete: set null]
+Ref: preparation_plans.user_id > users.id [delete: cascade]
+Ref: preparation_plans.company_id > companies.id [delete: cascade]
+Ref: preparation_plans.company_role_id > company_roles.id [delete: set null]

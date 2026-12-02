@@ -1,0 +1,21 @@
+﻿*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  min-height: 100vh;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: Inter, 'Segoe UI', Arial, sans-serif;
+  background: #F5F7FA;
+  color: #202B3C;
+  line-height: 1.5;
+}

@@ -23,6 +23,7 @@ from ..models.candidate import RECORD_TYPES
 from ..services import RESUME_FIELDS, analysis_pdf, extract, to_pdf
 from ..services.career import COMPANIES, load_listings, search
 from ..services.github import oauth_config, oauth_identity, review_repository
+from ..services.login_log import record_login
 from ..services.storage import storage
 
 api = Blueprint("api", __name__)
@@ -114,6 +115,7 @@ def register():
     session.clear()
     session["user_id"] = user.id
     g.user = user
+    record_login(user, event_type="registration")
     return profile(), 201
 
 
@@ -126,6 +128,7 @@ def login():
     session.clear()
     session["user_id"] = user.id
     g.user = user
+    record_login(user)
     return profile()
 
 

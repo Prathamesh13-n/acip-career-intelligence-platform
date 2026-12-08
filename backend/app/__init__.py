@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 from collections import Counter
@@ -10,7 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from .database import sqlite_url
-from .models import db
+from .models import User, db
 
 
 def create_app(config=None):
@@ -38,9 +39,16 @@ def create_app(config=None):
     db.init_app(app)
     from .migrations import upgrade
     from .routes import api
+    from .services.login_log import masked_account
     from .services.storage import ObjectStore, StorageUnavailable
 
     app.register_blueprint(api, url_prefix="/api")
+
+    @app.cli.command("users-summary")
+    def users_summary():
+        accounts = [masked_account(user) for user in User.query.order_by(User.name, User.email)]
+        print(json.dumps({"registered_accounts": len(accounts), "accounts": accounts}, indent=2))
+
     app.extensions["acip_storage"] = ObjectStore(
         app.config, Path(app.config.get("ACIP_FILE_DIRECTORY", Path(app.instance_path) / "files"))
     )

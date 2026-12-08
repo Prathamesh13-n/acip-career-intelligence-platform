@@ -1,0 +1,173 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: acip
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  namespace: acip
+  name: mysql-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: acip
+  name: mysql
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: mysql}
+  template:
+    metadata:
+      labels: {app: mysql}
+    spec:
+      containers:
+        - name: mysql
+          image: mysql:8.4
+          ports: [{containerPort: 3306}]
+          envFrom:
+            - secretRef: {name: acip-mysql}
+          readinessProbe:
+            exec:
+              command: ["/bin/sh", "-ec", 'mysql --user="$MYSQL_USER" --password="$MYSQL_PASSWORD" --database="$MYSQL_DATABASE" --execute="SELECT 1"']
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/mysql}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: mysql-data}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: acip
+  name: mysql
+spec:
+  selector: {app: mysql}
+  ports: [{port: 3306, targetPort: 3306}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: acip
+  name: acip
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: acip}
+  template:
+    metadata:
+      labels: {app: acip}
+    spec:
+      containers:
+        - name: app
+          image: acip:local
+          imagePullPolicy: Never
+          envFrom:
+            - secretRef: {name: acip-app}
+            - configMapRef: {name: acip-config}
+          env:
+            - name: ACIP_MINIO_ACCESS_KEY
+              valueFrom:
+                secretKeyRef: {name: acip-minio, key: MINIO_ROOT_USER}
+            - name: ACIP_MINIO_SECRET_KEY
+              valueFrom:
+                secretKeyRef: {name: acip-minio, key: MINIO_ROOT_PASSWORD}
+          ports: [{containerPort: 8000}]
+          readinessProbe:
+            httpGet: {path: /api/health, port: 8000}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /api/health, port: 8000}
+            periodSeconds: 15
+          resources:
+            requests: {cpu: 75m, memory: 96Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: acip
+  name: acip
+spec:
+  selector: {app: acip}
+  ports: [{port: 8000, targetPort: 8000}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  namespace: acip
+  name: acip-config
+data:
+  ACIP_MINIO_ENDPOINT: minio:9000
+  ACIP_BUCKET: acip-files
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  namespace: acip
+  name: minio-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: acip
+  name: minio
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: minio}
+  template:
+    metadata:
+      labels: {app: minio}
+    spec:
+      securityContext:
+        fsGroup: 10001
+      containers:
+        - name: minio
+          image: acip-minio:local
+          imagePullPolicy: Never
+          ports: [{containerPort: 9000}]
+          envFrom:
+            - secretRef: {name: acip-minio}
+          readinessProbe:
+            httpGet: {path: /minio/health/ready, port: 9000}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /minio/health/live, port: 9000}
+            periodSeconds: 15
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 768Mi}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: minio-data}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: acip
+  name: minio
+spec:
+  selector: {app: minio}
+  ports: [{port: 9000, targetPort: 9000}]

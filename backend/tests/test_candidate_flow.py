@@ -1,0 +1,157 @@
+from io import BytesIO
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from docx import Document
+
+from app import create_app
+from app.migrations import upgrade
+from app.models import Record, db
+from app.models.candidate import SchemaVersion
+from app.services.career import normalize
+
+
+class CandidateFlow(TestCase):
+    def setUp(self):
+        files = self.enterContext(TemporaryDirectory())
+        self.app = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": "sqlite://",
+                               "ACIP_FILE_DIRECTORY": files})
+        self.client = self.app.test_client()
+        with self.app.app_context():
+            self.addCleanup(db.engine.dispose)
+        self.account = {"name": "Test Candidate", "email": "candidate@example.test", "password": "career-readiness"}
+        self.assertEqual(self.client.post("/api/auth/register", json=self.account).status_code, 201)
+
+    def request(self, path, method="GET", data=None, status=200):
+        response = self.client.open("/api" + path, method=method, json=data)
+        self.assertEqual(response.status_code, status, response.get_data(as_text=True))
+        return response.get_json()
+
+    def test_resume_ats_and_document_uploads(self):
+        resume = self.request("/resumes", "POST", {"name": "Test Candidate", "skills": "Python, Git"})
+        identifier = resume["id"]
+        analysis = self.request(f"/resumes/{identifier}/analyze", "POST", {"description": "Python and SQL"})
+        self.assertEqual(analysis["score"], 50)
+        self.assertEqual(analysis["missing"], ["SQL"])
+        self.assertIsNone(self.request("/twin")["skills"][0]["score"])
+        response = self.client.post(f"/api/resumes/{identifier}/download")
+        self.assertTrue(response.data.startswith(b"%PDF"))
+        pdf = self.client.post("/api/resumes/upload", data={"file": (BytesIO(response.data), "resume.pdf")})
+        self.assertIn("Python", pdf.json["text"])
+        doc = Document()
+        doc.add_paragraph("Education and skills")
+        file = BytesIO()
+        doc.save(file)
+        file.seek(0)
+        docx = self.client.post("/api/resumes/upload", data={"file": (file, "resume.docx")})
+        self.assertEqual(docx.json["text"], "Education and skills")
+        download = self.client.get("/api/files/" + docx.json["file_id"])
+        self.assertTrue(download.data.startswith(b"PK"))
+        invalid = self.client.post("/api/resumes/upload", data={"file": (BytesIO(b"broken"), "invalid.docx")})
+        self.assertEqual(invalid.status_code, 400)
+
+    def test_evidence_interview_and_roadmap(self):
+        assessment = self.request("/verification/generate", "POST", {"skill": "SQL"})
+        self.assertEqual(self.request("/twin")["skills"][0]["status"], "Assessment Incomplete")
+        result = self.request("/verification/submit", "POST", {
+            "id": assessment["id"], "answer": "LEFT JOIN customers to orders, GROUP BY customer, COUNT order IDs.",
+        })
+        self.assertEqual(result["status"], "Partially Verified")
+        self.assertEqual(self.request("/twin")["skills"][0]["score"], 100)
+        self.request("/verification/submit", "POST", {"id": assessment["id"], "answer": "Retry"}, 409)
+        interview = self.request("/interviews/start", "POST", {"role": "Python Developer", "style": "HR"})
+        path = f"/interviews/{interview['id']}/answer"
+        next_question = self.request(path, "POST", {"answer": "The situation involved a deadline."})
+        self.assertIn("action", next_question["question"])
+        self.request(path, "POST", {"answer": "I took action and got a result."})
+        report = self.request(path, "POST", {"answer": "Test the outcome and weigh the trade-off."})
+        self.assertTrue(report["complete"])
+        self.assertEqual(len(report["answers"]), 3)
+        plan = self.request("/roadmaps/generate", "POST", {"role": "Python Developer"})
+        self.assertEqual(plan["tasks"][-1]["skill"], "SQL")
+        updated = self.request("/roadmaps/" + plan["id"], "PATCH", {"index": 0, "done": True})
+        self.assertTrue(updated["tasks"][0]["done"])
+
+    def test_projects_preparation_and_tracking(self):
+        project = self.request("/projects", "POST", {
+            "url": "https://github.com/example/project", "explanation": "I wrote the integration tests.",
+        })
+        with patch("app.routes.review_repository", return_value={"language": "Python", "tests": ["tests/test_api.py"]}):
+            result = self.request("/projects/" + project["id"] + "/analyze", "POST")
+        self.assertEqual(result["review"]["tests"], ["tests/test_api.py"])
+        prep = self.request("/preparation", "POST", {"company": "Example", "role": "Cloud Engineer"})
+        self.assertTrue(self.request("/preparation/" + prep["id"], "PATCH", {"done": True})["done"])
+        record = self.request("/applications", "POST", {"company": "Example", "role": "Analyst", "status": "Saved"})
+        self.assertEqual(self.request("/applications/" + record["id"], "PATCH", {"status": "Applied"})["status"], "Applied")
+        self.assertEqual(self.request("/applications")[0]["status"], "Applied")
+
+    def test_private_records_and_account_deletion(self):
+        resume = self.request("/resumes", "POST", {"name": "Test Candidate"})
+        self.request("/auth/logout", "POST")
+        self.request("/resumes", status=401)
+        self.request("/auth/register", "POST", {**self.account, "email": "another@example.test"}, 201)
+        self.request("/resumes/" + resume["id"], status=404)
+        self.request("/auth/logout", "POST")
+        self.request("/auth/login", "POST", {key: self.account[key] for key in ("email", "password")})
+        self.request("/auth/me", "DELETE")
+        self.request("/auth/me", status=401)
+        self.request("/auth/login", "POST", {key: self.account[key] for key in ("email", "password")}, 401)
+
+    def test_practical_sql_and_invalid_submissions(self):
+        attempt = self.request("/verification/generate", "POST", {"skill": "SQL", "mode": "Practical"})
+        result = self.request("/verification/submit", "POST", {
+            "id": attempt["id"], "answer": (
+                "SELECT customers.id AS customer_id, COUNT(orders.id) AS order_count "
+                "FROM customers LEFT JOIN orders ON customers.id = orders.customer_id "
+                "GROUP BY customers.id ORDER BY customers.id"
+            ),
+        })
+        self.assertEqual(result["status"], "Verified")
+        self.assertEqual(result["score"], 100)
+        another = self.request("/verification/generate", "POST", {"skill": "SQL", "mode": "Practical"})
+        rejected = self.request("/verification/submit", "POST", {"id": another["id"], "answer": "SELECT 1"})
+        self.assertEqual(rejected["score"], 0)
+
+    def test_legacy_migration_preserves_id_and_is_idempotent(self):
+        user = self.request("/auth/me")
+        identifier = "abc-example"
+        with self.app.app_context():
+            db.session.delete(db.session.get(SchemaVersion, 1))
+            db.session.add(Record(id=identifier, kind="resume", user_id=user["id"], data={"name": "Old Resume"}))
+            db.session.commit()
+            upgrade()
+            upgrade()
+        self.assertEqual(self.request("/resumes/" + identifier)["name"], "Old Resume")
+        self.assertEqual(len(self.request("/resumes")), 1)
+
+    def test_jobs_and_company_preparation(self):
+        job = normalize({"id": 8, "url": "https://remotive.com/remote-jobs/software-dev/backend-8",
+                         "title": "Backend Developer", "company_name": "Example",
+                         "candidate_required_location": "India", "description": "<p>Python and SQL</p>"})
+        with patch("app.services.career.load_listings", return_value=([job], False)), \
+             patch("app.routes.load_listings", return_value=([job], False)):
+            self.assertEqual(self.request("/jobs/search?q=python&location=India")["jobs"][0]["source"], "Remotive")
+            first = self.request("/jobs/save", "POST", {"id": job["id"]})
+            second = self.request("/jobs/save", "POST", {"id": job["id"]})
+            self.assertEqual(first["id"], second["id"])
+        plan = self.request("/companies/amazon/prepare", "POST", {"role": "Cloud Engineer"})
+        checked = self.request("/preparation/" + plan["id"], "PATCH", {"index": 0, "done": True})
+        self.assertEqual(checked["completed"], [0])
+        self.assertFalse(checked["done"])
+
+    def test_oauth_state_and_identity(self):
+        config = {"client_id": "example", "client_secret": "secret",
+                  "redirect_uri": "http://localhost/api/github/callback"}
+        with patch("app.routes.oauth_config", return_value=config):
+            connection = self.client.get("/api/github/connect")
+            self.assertIn("code_challenge_method=S256", connection.location)
+            with self.client.session_transaction() as session:
+                state = session["github_oauth"]["state"]
+            with patch("app.routes.oauth_identity", return_value={"login": "candidate", "github_id": "42"}) as exchange:
+                callback = self.client.get(f"/api/github/callback?code=sample&state={state}")
+                self.assertEqual(callback.location, "/projects?github=connected")
+                self.client.get(f"/api/github/callback?code=sample&state={state}")
+                exchange.assert_called_once()
+            self.assertEqual(self.request("/github/status")["login"], "candidate")
+            self.assertIsNone(self.request("/github/status", "DELETE")["login"])

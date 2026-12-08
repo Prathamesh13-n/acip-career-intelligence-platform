@@ -1,0 +1,538 @@
+import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { ArrowRight, Download, ExternalLink } from 'lucide-react'
+import { api } from './api'
+
+const AssessmentChart = lazy(() => import('./AssessmentChart'))
+
+const fieldNames = {
+  name: 'Full name', contact: 'Contact details', summary: 'Professional summary', objective: 'Career objective',
+  experience: 'Experience', education: 'Education', skills: 'Skills (comma separated)', projects: 'Projects',
+  certifications: 'Certifications', achievements: 'Achievements',
+}
+const emptyResume = { ...Object.fromEntries(Object.keys(fieldNames).map(key => [key, ''])), template: 'Classic' }
+const statuses = ['Saved', 'Applied', 'Interview', 'Offer', 'Closed']
+
+function useResource(path) {
+  const [result, setResult] = useState({ path: null, value: null, error: '' })
+  useEffect(() => {
+    let active = true
+    api(path).then(value => { if (active) setResult({ path, value, error: '' }) })
+      .catch(err => { if (active) setResult({ path, value: null, error: err.message }) })
+    return () => { active = false }
+  }, [path])
+  const setValue = useCallback(update => {
+    setResult(current => ({ path, error: '', value: typeof update === 'function' ? update(current.value) : update }))
+  }, [path])
+  return result.path === path ? { ...result, setValue } : { path, value: null, error: '', setValue }
+}
+
+function useAction() {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+  const run = useCallback(async (operation, success = '') => {
+    setBusy(true)
+    setError('')
+    setMessage('')
+    try {
+      await operation()
+      setMessage(success)
+    } catch (err) { setError(err.message) } finally { setBusy(false) }
+  }, [])
+  return { busy, error, message, run }
+}
+
+function Header({ title, description }) {
+  return <div className="page-heading"><div><h1>{title}</h1><p>{description}</p></div></div>
+}
+
+function State({ action, resource }) {
+  const error = action?.error || resource?.error
+  return <>{error && <p className="notice error" role="alert">{error}</p>}
+    {action?.message && <p className="notice success" role="status">{action.message}</p>}
+    {resource && !resource.value && !resource.error && <p role="status">Loading…</p>}</>
+}
+
+function Submit({ busy, children }) {
+  return <button className="button primary" disabled={busy}>{busy ? 'Working…' : children} <ArrowRight size={16} /></button>
+}
+
+function Select({ label, name, options, initial, onChange }) {
+  return <label>{label}<select name={name} value={initial} required onChange={onChange}>
+    {!initial && <option value="">Select {label.toLowerCase()}</option>}
+    {options.map(option => <option key={option}>{option}</option>)}
+  </select></label>
+}
+
+function formData(event) {
+  event.preventDefault()
+  return Object.fromEntries(new FormData(event.currentTarget))
+}
+
+function append(resource, record) {
+  resource.setValue(current => [record, ...(current || [])])
+}
+
+function replace(resource, record) {
+  resource.setValue(current => (current || []).map(item => item.id === record.id ? record : item))
+}
+
+function downloadPdf(blob, filename) {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+function Tasks({ tasks, busy, toggle }) {
+  return <ul className="task-list">{tasks.map((task, index) => <li key={task.skill}>
+    <label><input type="checkbox" checked={task.done} disabled={busy} onChange={event => toggle(index, event.target.checked)} />
+      <span><strong>Week {task.week} · {task.skill}</strong><small>{task.task}</small></span></label>
+    {task.resource && <a className="text-link" href={task.resource} target="_blank" rel="noreferrer">Learning resource <ExternalLink size={14} /></a>}
+  </li>)}</ul>
+}
+
+export function Resume() {
+  const resource = useResource('/resumes')
+  const action = useAction()
+  const [draft, setDraft] = useState(emptyResume)
+  const [id, setId] = useState(null)
+  function save(event) {
+    event.preventDefault()
+    action.run(async () => {
+      const record = await api(id ? '/resumes/' + id : '/resumes', { method: id ? 'PUT' : 'POST', body: draft })
+      if (id) replace(resource, record)
+      else append(resource, record)
+      setId(record.id)
+    }, 'Resume saved.')
+  }
+  function download() {
+    action.run(async () => {
+      const blob = await api('/resumes/' + id + '/download', { method: 'POST' })
+      downloadPdf(blob, 'resume.pdf')
+    })
+  }
+  return <><Header title="Resume Studio" description="Write, preview and export a professional resume." />
+    <State action={action} resource={resource} />
+    <div className="toolbar">
+      <select aria-label="Choose a saved resume" value={id || ''} onChange={event => {
+        const record = resource.value?.find(item => item.id === event.target.value)
+        setId(record?.id || null)
+        setDraft(record ? { ...emptyResume, ...record } : emptyResume)
+      }}><option value="">New resume</option>{resource.value?.map(record => <option key={record.id} value={record.id}>{record.name} · {new Date(record.created).toLocaleDateString()}</option>)}</select>
+      <button className="button outline" type="button" disabled={!id || action.busy} onClick={download}><Download size={17} /> Download saved PDF</button>
+      <Link className="text-link" to="/ats">Check against a job description</Link>
+    </div>
+    <div className="two-columns">
+      <form className="panel" onSubmit={save}><h2>Resume details</h2>
+        <Select label="Template" options={['Classic', 'Modern']} initial={draft.template} onChange={event => setDraft({ ...draft, template: event.target.value })} />
+        {Object.entries(fieldNames).map(([key, title]) => {
+          const props = { value: draft[key], maxLength: 5000, onChange: event => setDraft({ ...draft, [key]: event.target.value }) }
+          return <label key={key}>{title}{['name', 'contact'].includes(key) ? <input {...props} required={key === 'name'} /> : <textarea {...props} rows={3} />}</label>
+        })}
+        <Submit busy={action.busy}>Save resume</Submit>
+      </form>
+      <article className={'panel resume-preview ' + draft.template.toLowerCase()}><p className="eyebrow">LIVE PREVIEW</p>
+        <h2>{draft.name || 'Your name'}</h2><p>{draft.contact}</p>
+        {Object.keys(fieldNames).slice(2).map(key => draft[key] && <section key={key}><h3>{key === 'skills' ? 'Skills' : fieldNames[key]}</h3><p>{draft[key]}</p></section>)}
+      </article>
+    </div></>
+}
+
+export function Ats() {
+  const resumes = useResource('/resumes')
+  const history = useResource('/analyses')
+  const action = useAction()
+  const [resume, setResume] = useState('')
+  const [description, setDescription] = useState('')
+  const [savedId, setSavedId] = useState('')
+  function compare(event) {
+    const body = { ...formData(event), resume }
+    action.run(async () => append(history, await api(savedId ? '/resumes/' + savedId + '/analyze' : '/resumes/analyze', { method: 'POST', body })))
+  }
+  function upload(event, isDescription = false) {
+    const file = event.target.files[0]
+    if (!file) return
+    const body = new FormData()
+    body.set('file', file)
+    action.run(async () => {
+      const result = await api(isDescription ? '/descriptions/upload' : '/resumes/upload', { method: 'POST', body })
+      if (isDescription) setDescription(result.text)
+      else {
+        setSavedId('')
+        setResume(result.text)
+      }
+    }, isDescription ? 'Job description text extracted.' : 'Resume text extracted.')
+    event.target.value = ''
+  }
+  return <><Header title="ATS Analyzer" description="Estimate how closely your resume matches a specific job description." />
+    <div className="two-columns"><form className="panel" onSubmit={compare}>
+      <State action={action} resource={resumes} />
+      <label>Use a saved resume<select value={savedId} onChange={event => setSavedId(event.target.value)}><option value="">Use pasted or uploaded text</option>{resumes.value?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+      {!savedId && <><label>Upload a PDF or DOCX<input type="file" accept=".pdf,.docx" onChange={upload} disabled={action.busy} /></label>
+        <label>Resume text<textarea rows={7} maxLength={30000} required value={resume} onChange={event => setResume(event.target.value)} /></label></>}
+      <label>Upload job description<input type="file" accept=".pdf,.docx" onChange={event => upload(event, true)} disabled={action.busy} /></label>
+      <label>Job description<textarea name="description" required maxLength={30000} rows={8} value={description} onChange={event => setDescription(event.target.value)} /></label>
+      <Submit busy={action.busy}>Compare resume</Submit>
+    </form><div className="stack"><State resource={history} />
+      {history.value?.length === 0 && <article className="panel"><h2>Comparison report</h2><p>Your report will appear after you submit a comparison.</p></article>}
+      {history.value?.map(item => <article className="panel" key={item.id}><p className="eyebrow">{new Date(item.created).toLocaleDateString()} · ESTIMATED KEYWORD COMPATIBILITY</p><h2 className="score">{item.score == null ? 'Unavailable' : item.score + '%'}</h2>
+        <p>This estimate uses keyword overlap. Employers may use different screening criteria.</p>
+        {item.semantic != null && <p>Local semantic similarity: <strong>{item.semantic}%</strong></p>}
+        <h3>Matched terms</h3><p>{item.matched.join(', ') || 'None found'}</p><h3>Missing terms</h3><p>{item.missing.join(', ') || 'None identified'}</p>
+        {item.suggestions.length > 0 && <ul>{item.suggestions.map(suggestion => <li key={suggestion}>{suggestion}</li>)}</ul>}
+        <button type="button" className="button outline" disabled={action.busy} onClick={() => action.run(async () => downloadPdf(await api('/analyses/' + item.id + '/download', { method: 'POST' }), 'ats-report.pdf'))}><Download size={16} /> Download report</button></article>)}
+    </div></div></>
+}
+
+export function Twin() {
+  const resource = useResource('/twin')
+  const evidence = useResource('/twin/evidence')
+  const [selected, setSelected] = useState('')
+  const evaluated = (evidence.value || []).filter(item => item.score != null)
+  const skillOptions = [...new Set(evaluated.map(item => item.skill))]
+  const series = evaluated.filter(item => item.skill === (selected || skillOptions[0])).reverse()
+  return <><Header title="My Digital Twin" description="See your self-reported skills and the assessment evidence you’ve collected." />
+    <article className="panel"><h2>Skill profile</h2><State resource={resource} />
+      {resource.value?.skills.length === 0 && <p>Add skills in <Link to="/resumes">Resume Studio</Link> or complete a <Link to="/verification">skill assessment</Link>.</p>}
+      {!!resource.value?.skills.length && <div className="table-scroll"><table><thead><tr><th>Skill</th><th>Evidence status</th><th>Rubric score</th><th>Last evaluated</th></tr></thead>
+        <tbody>{resource.value.skills.map(skill => <tr key={skill.name}><td>{skill.name}</td><td><span className="badge">{skill.status}</span><small className="cell-note">{skill.source ? skill.source + ' · ' + skill.confidence + ' confidence' : 'Self-reported or awaiting evidence'}</small></td><td>{skill.score == null ? '—' : skill.score + '%'}</td><td>{skill.evaluated ? new Date(skill.evaluated).toLocaleDateString() : '—'}</td></tr>)}</tbody>
+      </table></div>}
+    </article><article className="panel spaced"><h2>Assessment history</h2><State resource={evidence} />
+      {evidence.value?.length === 0 && <p>Your assessment attempts will appear here.</p>}
+      {!!skillOptions.length && <div className="progress-chart">
+        <Select label="Skill to chart" options={skillOptions} initial={selected || skillOptions[0]} onChange={event => setSelected(event.target.value)} />
+        {series.length > 1 ? <Suspense fallback={<p role="status">Loading chart…</p>}><AssessmentChart series={series} /></Suspense>
+          : <p>Complete another assessment for this skill to see how your rubric coverage changes.</p>}
+      </div>}
+      <ul className="plain-list">{evidence.value?.map(item => <li key={item.id}><strong>{item.skill}</strong><span>{new Date(item.created).toLocaleDateString()} · {item.status}{item.score == null ? '' : ' · ' + item.score + '%'}</span></li>)}</ul>
+    </article>
+    {resource.value && <article className="panel spaced"><h2>Other career evidence</h2>
+      {!resource.value.interviews.length && !resource.value.projects.length && <p>Answered interviews and reviewed projects will appear here.</p>}
+      <ul className="plain-list">
+        {resource.value.interviews.map(item => <li key={item.id}><strong>{item.type} interview · {item.role}</strong><Link to="/interviews">{item.answers} answers</Link></li>)}
+        {resource.value.projects.map(item => <li key={item.id}><strong>{item.name}{item.language && ' · ' + item.language}</strong><Link to="/projects">{item.reflected ? 'Candidate reflection' : 'Repository review'}</Link></li>)}
+      </ul>
+    </article>}</>
+}
+
+export function Verification() {
+  const catalog = useResource('/catalog')
+  const resource = useResource('/twin/evidence')
+  const skillProfile = useResource('/twin')
+  const action = useAction()
+  const [active, setActive] = useState(null)
+  const [answer, setAnswer] = useState('')
+  const [mode, setMode] = useState('Practical')
+  const options = (mode === 'Practical' ? catalog.value?.practical : catalog.value?.skills) || []
+  const claimed = new Set(skillProfile.value?.skills.map(item => item.name.toLowerCase()))
+  const relevant = options.filter(name => claimed.has(name.toLowerCase()))
+  const assessmentOptions = [...relevant, ...options.filter(name => !relevant.includes(name))]
+  function start(event) {
+    const body = formData(event)
+    action.run(async () => {
+      const item = await api('/verification/generate', { method: 'POST', body })
+      setActive(item)
+      setAnswer('')
+      append(resource, item)
+    })
+  }
+  function submit(event) {
+    event.preventDefault()
+    action.run(async () => {
+      const result = await api('/verification/submit', { method: 'POST', body: { id: active.id, answer } })
+      replace(resource, result)
+      setActive(result)
+    }, 'Assessment recorded in your Digital Twin.')
+  }
+  return <><Header title="Skill Verification" description="Practice applying a skill and collect preliminary rubric feedback." />
+    <div className="two-columns"><article className="panel"><h2>Start an assessment</h2><State action={action} resource={catalog} /><form onSubmit={start}>
+      <Select label="Assessment type" name="mode" initial={mode} options={['Practical', 'Written rubric']} onChange={event => setMode(event.target.value)} />
+      {!!relevant.length && <p>Skills in your profile with practice available: {relevant.join(', ')}.</p>}
+      <Select key={mode} label="Skill" name="skill" options={assessmentOptions} /><Submit busy={action.busy || !resource.value}>Generate question</Submit>
+    </form>
+    {active && <div className="subsection"><h3>{active.skill}</h3><p>{active.question}</p>
+      {active.score == null ? <form onSubmit={submit}><label>{active.exercise ? 'Your SQL query' : 'Your explanation'}<textarea className={active.exercise ? 'code-entry' : undefined} required rows={6} maxLength={10000} value={answer} onChange={event => setAnswer(event.target.value)} /></label><Submit busy={action.busy}>Submit answer</Submit></form> :
+        <><p><strong>{active.score}% {active.exercise ? 'of test cases passed' : 'rubric coverage'}</strong> · {active.status}</p><p>{active.missing.length ? 'Revisit: ' + active.missing.join(', ') : active.exercise ? 'All practical cases passed.' : 'All rubric topics mentioned.'}</p><Link to="/digital-twin">Open Digital Twin</Link></>}
+    </div>}</article>
+    <article className="panel"><h2>Past attempts</h2><State resource={resource} />
+      {resource.value?.length === 0 && <p>Start an assessment to see it here.</p>}
+      <ul className="plain-list">{resource.value?.map(item => <li key={item.id}><strong>{item.skill}</strong><button type="button" className="text-button" onClick={() => { setAnswer(''); setActive(item) }}>{item.score == null ? 'Resume assessment' : 'View feedback'}</button></li>)}</ul>
+    </article></div></>
+}
+
+export function Interviews() {
+  const catalog = useResource('/catalog')
+  const history = useResource('/interviews')
+  const action = useAction()
+  const [active, setActive] = useState(null)
+  const [answer, setAnswer] = useState('')
+  function start(event) {
+    const body = formData(event)
+    action.run(async () => {
+      const item = await api('/interviews/start', { method: 'POST', body })
+      append(history, item)
+      setActive(item)
+      setAnswer('')
+    })
+  }
+  function respond(event) {
+    event.preventDefault()
+    action.run(async () => {
+      const item = await api('/interviews/' + active.id + '/answer', { method: 'POST', body: { answer } })
+      replace(history, item)
+      setActive(item)
+      setAnswer('')
+    })
+  }
+  return <><Header title="Mock Interviews" description="Practice a role-based technical or HR interview with adaptive follow-up questions." />
+    <div className="two-columns"><article className="panel"><h2>Start an interview</h2><State action={action} resource={catalog} /><form onSubmit={start}>
+      <Select label="Target role" name="role" options={catalog.value?.roles || []} />
+      <Select label="Interview type" name="style" options={['Technical', 'HR']} />
+      <Select label="Experience level" name="level" options={['Entry level', 'Experienced']} />
+      <Select label="Difficulty" name="difficulty" options={['Standard', 'Advanced']} />
+      <Submit busy={action.busy || !history.value}>Start interview</Submit>
+    </form>
+    {active && <div className="subsection"><h3>{active.role} · {active.style}</h3>
+      {!active.complete && <form onSubmit={respond}><p>Question {active.answers.length + 1} of 3</p><p><strong>{active.question}</strong></p>
+        <label>Your answer<textarea required rows={6} maxLength={10000} value={answer} onChange={event => setAnswer(event.target.value)} /></label><Submit busy={action.busy}>Submit answer</Submit></form>}
+      {active.complete && <h3>Interview report</h3>}
+      {active.answers.map((item, index) => <div className="subsection" key={index}><strong>{item.question}</strong><p>{item.score}% rubric coverage. {item.missing.length ? 'Revisit: ' + item.missing.join(', ') + '.' : 'All rubric topics were mentioned.'}</p>{item.feedback && <p><strong>AI coaching</strong> {item.feedback}</p>}</div>)}
+    </div>}</article>
+    <article className="panel"><h2>Interview history</h2><State resource={history} />
+      {history.value?.length === 0 && <p>Your practice sessions will appear here.</p>}
+      <ul className="plain-list">{history.value?.map(item => <li key={item.id}><strong>{item.role} · {item.style}</strong><button type="button" className="text-button" onClick={() => { setActive(item); setAnswer('') }}>{item.complete ? 'View report' : 'Continue'}</button></li>)}</ul>
+    </article></div></>
+}
+
+export function Projects() {
+  const resource = useResource('/projects')
+  const identity = useResource('/github/status')
+  const action = useAction()
+  const [searchParams] = useSearchParams()
+  function submit(event) {
+    const body = formData(event)
+    const form = event.currentTarget
+    action.run(async () => {
+      append(resource, await api('/projects', { method: 'POST', body }))
+      form.reset()
+    }, 'Project added to your portfolio.')
+  }
+  function analyze(id) {
+    action.run(async () => replace(resource, await api('/projects/' + id + '/analyze', { method: 'POST' })), 'Repository review updated.')
+  }
+  function reflect(event, id) {
+    const body = formData(event)
+    action.run(async () => replace(resource, await api('/projects/' + id + '/reflection', { method: 'POST', body })), 'Project reflection saved.')
+  }
+  function attach(event, id) {
+    const file = event.target.files[0]
+    if (!file) return
+    const body = new FormData()
+    body.set('file', file)
+    event.target.value = ''
+    action.run(async () => replace(resource, await api('/projects/' + id + '/file', { method: 'POST', body })), 'Project evidence uploaded.')
+  }
+  return <><Header title="Project Portfolio" description="Document your contribution and inspect public GitHub repository evidence." />
+    {searchParams.get('github') === 'failed' && <p className="notice error" role="alert">GitHub could not complete the connection. You can try again.</p>}
+    <article className="panel spaced"><div className="section-head"><h2>GitHub account</h2>
+      {identity.value?.login ? <button className="button outline" disabled={action.busy} onClick={() => action.run(async () => identity.setValue(await api('/github/status', { method: 'DELETE' })))}>Disconnect</button>
+        : identity.value?.configured && <a className="button outline" href="/api/github/connect">Connect GitHub</a>}</div>
+      <State resource={identity} />
+      {identity.value && <p>{identity.value.login ? 'Connected as @' + identity.value.login : identity.value.configured ? 'Connect your account to confirm your GitHub identity.' : 'GitHub OAuth needs server configuration. Public repositories can be reviewed by URL.'}</p>}
+    </article>
+    <div className="two-columns spaced"><form className="panel" onSubmit={submit}><h2>Add a project</h2><State action={action} />
+      <label>GitHub URL<input name="url" type="url" placeholder="https://github.com/owner/repository" required maxLength={200} /></label>
+      <label>Your contribution<textarea name="explanation" rows={6} required maxLength={3000} /></label>
+      <Submit busy={action.busy || !resource.value}>Save project</Submit>
+    </form><div className="stack"><State resource={resource} />
+      {resource.value?.length === 0 && <article className="panel"><h2>Your projects</h2><p>Submitted repositories will appear here.</p></article>}
+      {resource.value?.map(item => <article className="panel" key={item.id}><h2>{item.name}</h2><p className="preserve">{item.explanation}</p>
+        <div className="toolbar"><a className="text-link" href={item.url} target="_blank" rel="noreferrer">Open GitHub <ExternalLink size={15} /></a>
+          <button className="button outline" type="button" disabled={action.busy} onClick={() => analyze(item.id)}>Review public files</button></div>
+        {item.review && <div className="subsection"><h3>Repository findings</h3><p>{item.review.language || 'No primary language reported'} · {item.review.test_count} test paths found in the inspected tree</p>
+          <p>Documentation: {item.review.readme || 'No root README found'}</p>
+          {!!item.review.readme_sections?.length && <p>README sections: {item.review.readme_sections.join(', ')}</p>}
+          {item.review.truncated && <p>GitHub returned a partial tree.</p>}
+          <ul>{item.review.tests.map(path => <li key={path}>{path}</li>)}</ul>
+          {!!item.review.code_samples?.length && <ul>{item.review.code_samples.map(sample => <li key={sample.path}><strong>{sample.path}</strong> · {sample.lines} lines · {sample.assertions} assertions{sample.symbols.length ? ' · ' + sample.symbols.join(', ') : ''}</li>)}</ul>}
+          <p><strong>Practice prompt</strong> {item.review.question}</p>
+          <form onSubmit={event => reflect(event, item.id)}><label>Project reflection<textarea name="reflection" rows={4} required maxLength={5000} defaultValue={item.reflection || ''} /></label><Submit busy={action.busy}>Save reflection</Submit></form>
+        </div>}
+        <div className="subsection">
+          <label>Attach project evidence<input type="file" accept=".pdf,.txt,.md" disabled={action.busy} onChange={event => attach(event, item.id)} /></label>
+          {item.file_id && <a href={'/api/files/' + item.file_id} className="text-link">Download attachment <Download size={15} /></a>}
+        </div>
+      </article>)}
+    </div></div></>
+}
+
+export function Roadmap({ user }) {
+  const catalog = useResource('/catalog')
+  const resource = useResource('/roadmaps')
+  const action = useAction()
+  const [role, setRole] = useState(user.goal)
+  function generate(event) {
+    const body = formData(event)
+    action.run(async () => append(resource, await api('/roadmaps/generate', { method: 'POST', body })), 'Learning plan created.')
+  }
+  function toggle(id, index, done) {
+    action.run(async () => replace(resource, await api('/roadmaps/' + id, { method: 'PATCH', body: { index, done } })))
+  }
+  return <><Header title="Career Roadmap" description="Turn your target role into a week-by-week learning plan." />
+    <div className="two-columns"><form className="panel" onSubmit={generate}><h2>Build your plan</h2><State action={action} resource={catalog} />
+      <Select label="Target role" name="role" options={catalog.value?.roles || []} initial={role} onChange={event => setRole(event.target.value)} />
+      <Submit busy={action.busy || !resource.value}>Generate roadmap</Submit>
+    </form><div className="stack"><State resource={resource} />
+      {resource.value?.length === 0 && <article className="panel"><h2>Your roadmap</h2><p>Choose a target role to get a learning plan.</p></article>}
+      {resource.value?.map(item => <article className="panel" key={item.id}><h2>{item.role}</h2><p>{item.tasks.filter(task => task.done).length} of {item.tasks.length} complete</p>
+        {!!item.gaps?.length && <p>Evidence gaps: {item.gaps.join(', ')}</p>}
+        <progress value={item.tasks.filter(task => task.done).length} max={item.tasks.length} aria-label="Roadmap progress" />
+        <Tasks tasks={item.tasks} busy={action.busy} toggle={(index, done) => toggle(item.id, index, done)} /></article>)}
+    </div></div></>
+}
+
+export function Jobs({ user }) {
+  const action = useAction()
+  const [filters, setFilters] = useState('')
+  const [recommended, setRecommended] = useState(Boolean(user?.goal))
+  const [saved, setSaved] = useState([])
+  const endpoint = recommended ? '/jobs/recommended' : '/jobs/search?' + filters
+  const resource = useResource(endpoint)
+  const results = resource.path === endpoint ? resource.value : null
+  function search(event) {
+    const data = formData(event)
+    setFilters(new URLSearchParams(data).toString())
+    setRecommended(false)
+  }
+  function save(id) {
+    action.run(async () => {
+      await api('/jobs/save', { method: 'POST', body: { id } })
+      setSaved(current => [...current, id])
+    }, 'Saved in Application Tracker.')
+  }
+  return <><Header title="Job Discovery" description="Browse remote opportunities and find roles related to your recorded skills." />
+    <article className="panel"><form onSubmit={search}>
+      <div className="two-columns"><label>Title or skill<input name="q" type="search" maxLength={100} defaultValue={user?.goal || ''} /></label>
+        <label>Location<input name="location" type="search" maxLength={100} placeholder="For example, India" /></label></div>
+      <div className="toolbar"><button className="button primary">Search jobs</button>
+        {user && <><button className="button outline" type="button" onClick={() => setRecommended(true)}>Recommended for me</button><Link to="/applications">Open Application Tracker</Link></>}
+      </div>
+    </form><p>Remote listings provided by <a href="https://remotive.com/" target="_blank" rel="noreferrer">Remotive</a>. Listings link directly to the source.</p></article>
+    <section className="spaced"><State action={action} resource={resource.path === endpoint ? resource : { value: null }} />
+      {results?.stale && <p role="status">Showing cached listings while the source reconnects.</p>}
+      {results?.jobs.length === 0 && <p>{recommended ? 'Set a target role or assess a skill, then try recommendations again.' : 'No listings match these filters.'}</p>}
+      <div className="action-grid">{results?.jobs.map(job => <article className="panel job-card" key={job.id}>
+        <p className="eyebrow">{job.source} · {job.location || 'Remote'}</p><h2>{job.role}</h2><p>{job.company}</p>
+        {!!job.matches.length && <p><strong>Skill overlap</strong> {job.matches.join(', ')}</p>}
+        <div className="toolbar"><a className="text-link" href={job.url} target="_blank" rel="noreferrer">View on Remotive <ExternalLink size={15} /></a>
+          {user && <button type="button" className="button outline" onClick={() => save(job.id)} disabled={action.busy || saved.includes(job.id)}>{saved.includes(job.id) ? 'Saved' : 'Save'}</button>}
+        </div></article>)}</div>
+    </section></>
+}
+
+export function Exploration() {
+  const resource = useResource('/careers/alternatives')
+  return <><Header title="Career Alternatives" description="Compare related roles with the skills recorded in your Digital Twin." /><State resource={resource} />
+    <div className="action-grid">{resource.value?.map(item => <article className="panel" key={item.role}><h2>{item.role}</h2>
+      <p><strong>Skills in common</strong> {item.overlap.join(', ') || 'None recorded'}</p><p><strong>Skills to explore</strong> {item.gaps.join(', ') || 'Core skills are on record'}</p>
+      {!!item.verified?.length && <p><strong>Verified overlap</strong> {item.verified.join(', ')}</p>}
+      <Link to="/roadmap">Plan your learning</Link></article>)}</div></>
+}
+
+export function Company() {
+  const catalog = useResource('/catalog')
+  const directory = useResource('/companies')
+  const resource = useResource('/preparation')
+  const action = useAction()
+  const [selected, setSelected] = useState('')
+  const company = directory.value?.find(item => item.id === selected)
+  function submit(event) {
+    const body = formData(event)
+    const path = company ? '/companies/' + company.id + '/prepare' : '/preparation'
+    action.run(async () => append(resource, await api(path, { method: 'POST', body })), 'Practice plan created.')
+  }
+  function update(item, index, done) {
+    action.run(async () => replace(resource, await api('/preparation/' + item.id, { method: 'PATCH', body: { index, done } })))
+  }
+  return <><Header title="Company Preparation" description="Create a practice plan for a company and role you’re considering." />
+    <div className="two-columns"><form className="panel" onSubmit={submit}><h2>Plan your preparation</h2><State action={action} resource={catalog} />
+      <State resource={directory} />
+      <label>Company<select value={selected} onChange={event => setSelected(event.target.value)}>
+        <option value="">Enter a company</option>{directory.value?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </select></label>
+      {company ? <div className="subsection"><h3>Official hiring information</h3><p>{company.summary}</p><p><a className="text-link" href={company.url} target="_blank" rel="noreferrer">Read the company guide <ExternalLink size={14} /></a></p></div> :
+        <label>Company name<input name="company" required maxLength={120} /></label>}
+      <Select label="Target role" name="role" options={catalog.value?.roles || []} /><Submit busy={action.busy || !resource.value}>Create plan</Submit>
+    </form><div className="stack"><State resource={resource} />
+      {resource.value?.length === 0 && <article className="panel"><h2>Practice plans</h2><p>Create a preparation plan to get role-specific prompts.</p></article>}
+      {resource.value?.map(item => <article className="panel" key={item.id}><h2>{item.company} · {item.role}</h2><p>These general practice prompts are generated for preparation.</p>
+        {!!item.gaps?.length && <p>Skills to practice: {item.gaps.join(', ')}</p>}
+        <ul className="task-list">{item.tasks.map((task, index) => <li key={task}><label>
+          <input type="checkbox" checked={item.completed ? item.completed.includes(index) : item.done} disabled={action.busy} onChange={event => update(item, index, event.target.checked)} />
+          {task}</label></li>)}</ul>
+        <p>{item.completed?.length ?? (item.done ? item.tasks.length : 0)} of {item.tasks.length} completed</p>
+      </article>)}
+    </div></div></>
+}
+
+export function Applications() {
+  const resource = useResource('/applications')
+  const action = useAction()
+  function submit(event) {
+    const body = formData(event)
+    const form = event.currentTarget
+    action.run(async () => {
+      append(resource, await api('/applications', { method: 'POST', body }))
+      form.reset()
+    }, 'Opportunity saved.')
+  }
+  return <><Header title="Application Tracker" description="Keep your opportunities and their current status in one place." />
+    <div className="two-columns"><form className="panel" onSubmit={submit}><h2>Add an opportunity</h2><State action={action} />
+      <label>Company<input name="company" required maxLength={120} /></label><label>Role<input name="role" required maxLength={120} /></label>
+      <Select label="Status" name="status" options={statuses} /><Submit busy={action.busy || !resource.value}>Add opportunity</Submit>
+    </form><article className="panel"><h2>My applications</h2><State resource={resource} />
+      {resource.value?.length === 0 && <p>Add a role you’re interested in or have applied for.</p>}
+      <ul className="plain-list">{resource.value?.map(item => <li key={item.id}><div><strong>{item.role}</strong><span>{item.company}</span>{item.url && <a className="text-link" href={item.url} target="_blank" rel="noreferrer">Open original listing</a>}</div>
+        <select aria-label={'Status for ' + item.role + ' at ' + item.company} value={item.status} disabled={action.busy} onChange={event => {
+          const status = event.target.value
+          action.run(async () => replace(resource, await api('/applications/' + item.id, { method: 'PATCH', body: { status } })))
+        }}>{statuses.map(status => <option key={status}>{status}</option>)}</select>
+      </li>)}</ul>
+    </article></div></>
+}
+
+export function SettingsPage({ user, onUser }) {
+  const catalog = useResource('/catalog')
+  const action = useAction()
+  const [goal, setGoal] = useState(user.goal)
+  const [confirm, setConfirm] = useState(false)
+  function save(event) {
+    const body = formData(event)
+    action.run(async () => onUser(await api('/auth/me', { method: 'PATCH', body })), 'Settings saved.')
+  }
+  function exit(remove) {
+    action.run(async () => {
+      await api(remove ? '/auth/me' : '/auth/logout', { method: remove ? 'DELETE' : 'POST' })
+      onUser(null)
+    })
+  }
+  return <><Header title="Settings" description="Manage your profile, target role and account." />
+    <div className="two-columns"><form className="panel" onSubmit={save}><h2>Profile</h2><State action={action} resource={catalog} />
+      <label>Full name<input name="name" defaultValue={user.name} required maxLength={100} /></label>
+      <label>Email address<input value={user.email} readOnly /></label>
+      <label>Target role<select name="goal" value={goal} onChange={event => setGoal(event.target.value)}><option value="">No target role yet</option>
+        {catalog.value?.roles.map(option => <option key={option}>{option}</option>)}</select></label>
+      <Submit busy={action.busy || !catalog.value}>Save settings</Submit>
+    </form><article className="panel"><h2>Account</h2>
+      <button className="button outline" type="button" disabled={action.busy} onClick={() => exit(false)}>Sign out</button>
+      <div className="subsection"><h3>Delete account</h3><p>Permanently removes your profile and saved workspace data.</p>
+        {confirm ? <div className="toolbar"><button className="button danger" type="button" disabled={action.busy} onClick={() => exit(true)}>Confirm deletion</button>
+          <button className="button outline" type="button" disabled={action.busy} onClick={() => setConfirm(false)}>Cancel</button></div> :
+          <button className="button outline" type="button" onClick={() => setConfirm(true)}>Delete account</button>}
+      </div>
+    </article></div></>
+}

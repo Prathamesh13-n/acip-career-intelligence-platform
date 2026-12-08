@@ -37,6 +37,12 @@ def extract(upload):
 
 
 def to_pdf(resume):
+    sections = [("" if key == "contact" else label, resume[key])
+                for key, label in RESUME_FIELDS.items() if key != "name" and resume.get(key)]
+    return render_pdf(resume["name"], sections, resume.get("template"))
+
+
+def render_pdf(title, sections, template=None):
     from reportlab.lib import colors
     from reportlab.lib.styles import getSampleStyleSheet
     from reportlab.platypus import Paragraph, SimpleDocTemplate
@@ -44,15 +50,12 @@ def to_pdf(resume):
     output = BytesIO()
     styles = getSampleStyleSheet()
     styles["Heading2"].textColor = colors.HexColor(
-        "#168C86" if resume.get("template") == "Modern" else "#172B4D"
+        "#168C86" if template == "Modern" else "#172B4D"
     )
-    blocks = [Paragraph(escape(resume["name"]), styles["Title"])]
-    for key, label in RESUME_FIELDS.items():
-        value = resume.get(key)
-        if not value or key == "name":
-            continue
-        if key != "contact":
-            blocks.append(Paragraph(label, styles["Heading2"]))
+    blocks = [Paragraph(escape(title), styles["Title"])]
+    for label, value in sections:
+        if label:
+            blocks.append(Paragraph(escape(label), styles["Heading2"]))
         blocks.append(Paragraph(escape(value).replace("\n", "<br/>"), styles["BodyText"]))
     SimpleDocTemplate(output).build(blocks)
     output.seek(0)
@@ -60,12 +63,26 @@ def to_pdf(resume):
 
 
 def analysis_pdf(analysis):
+    from ..ai import ats_report
+
+    analysis = ats_report(analysis)
     score = analysis.get("score")
-    return to_pdf({
-        "name": "ACIP ATS Compatibility Report",
-        "summary": (f"Estimated keyword compatibility: {score}%." if score is not None else
-                    "Estimated keyword compatibility: unavailable.") + " Employers may use different screening criteria.",
-        "skills": "Matched: " + (", ".join(analysis["matched"]) or "None") + "\n"
-                  "Missing: " + (", ".join(analysis["missing"]) or "None"),
-        "objective": "\n".join(analysis["suggestions"]),
-    })
+    matched = analysis["matched"]
+    missing = analysis["missing"]
+    summary = (f"{score}% estimated compatibility. {len(matched)} of {analysis['required_count']} "
+               "job description terms appear in the resume." if score is not None else
+               "Compatibility is unavailable because no comparison terms were extracted.")
+    sections = [
+        ("Score breakdown", summary + " Employers may use different screening criteria."),
+        ("Matched terms", ", ".join(matched) or "None identified."),
+        ("Missing terms", ", ".join(missing) or "None identified."),
+    ]
+    if analysis.get("semantic") is not None:
+        sections.append(("Semantic similarity", f"{analysis['semantic']}% based on local text embeddings."))
+    if analysis["suggestions"]:
+        sections.append(("Resume review", "\n".join(analysis["suggestions"])))
+    if analysis["next_steps"]:
+        sections.append(("Practice and evidence checklist", "\n".join(
+            f"{item['term']}: {item['practice']}" for item in analysis["next_steps"]
+        )))
+    return render_pdf("ACIP ATS Compatibility Report", sections)

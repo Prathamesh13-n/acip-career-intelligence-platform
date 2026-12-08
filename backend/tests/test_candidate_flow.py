@@ -1,9 +1,11 @@
 import json
 from io import BytesIO
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+import pymupdf
 from docx import Document
 
 from app import create_app
@@ -16,8 +18,9 @@ from app.services.career import normalize
 class CandidateFlow(TestCase):
     def setUp(self):
         files = self.enterContext(TemporaryDirectory())
+        self.login_log = Path(files) / "login-events.jsonl"
         self.app = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": "sqlite://",
-                               "ACIP_FILE_DIRECTORY": files})
+                               "ACIP_FILE_DIRECTORY": files, "ACIP_LOGIN_LOG": self.login_log})
         self.client = self.app.test_client()
         with self.app.app_context():
             self.addCleanup(db.engine.dispose)
@@ -35,6 +38,14 @@ class CandidateFlow(TestCase):
         analysis = self.request(f"/resumes/{identifier}/analyze", "POST", {"description": "Python and SQL"})
         self.assertEqual(analysis["score"], 50)
         self.assertEqual(analysis["missing"], ["SQL"])
+        self.assertEqual(analysis["required_count"], 2)
+        self.assertEqual(analysis["next_steps"][0]["term"], "SQL")
+        report = self.client.post("/api/analyses/" + analysis["id"] + "/download")
+        self.assertEqual(report.status_code, 200)
+        with pymupdf.open(stream=report.data, filetype="pdf") as pdf:
+            text = "\n".join(page.get_text() for page in pdf)
+        self.assertIn("1 of 2", text)
+        self.assertIn("Practice and evidence checklist", text)
         self.assertIsNone(self.request("/twin")["skills"][0]["score"])
         response = self.client.post(f"/api/resumes/{identifier}/download")
         self.assertTrue(response.data.startswith(b"%PDF"))
@@ -87,6 +98,35 @@ class CandidateFlow(TestCase):
         self.assertEqual(self.request("/applications/" + record["id"], "PATCH", {"status": "Applied"})["status"], "Applied")
         self.assertEqual(self.request("/applications")[0]["status"], "Applied")
 
+    def test_repeat_interviews_rotate_questions(self):
+        for style in ("Technical", "HR"):
+            with self.subTest(style=style):
+                settings = {"role": "Data Analyst", "style": style}
+                first = self.request("/interviews/start", "POST", settings)
+                first_followup = self.request(f"/interviews/{first['id']}/answer", "POST",
+                                              {"answer": "I would review the situation carefully."})
+                second = self.request("/interviews/start", "POST", settings)
+                self.assertNotEqual(first["question"], second["question"])
+                path = f"/interviews/{second['id']}/answer"
+                followup = self.request(path, "POST", {"answer": "I would review the situation carefully."})
+                another = self.request(path, "POST", {"answer": "I would review the situation carefully."})
+                self.assertNotEqual(first_followup["question"], followup["question"])
+                self.assertEqual(len({second["question"], followup["question"], another["question"]}), 3)
+                report = self.request(path, "POST", {"answer": "I would test the result."})
+                self.assertTrue(report["complete"])
+                self.assertEqual(len(report["answers"]), 3)
+
+    def test_company_tool_report_is_specific_and_survives_progress_updates(self):
+        plan = self.request("/companies/microsoft/prepare", "POST", {"role": "Data Analyst"})
+        self.assertIn("Power BI and Azure SQL", [tool["name"] for tool in plan["tools"]])
+        self.assertTrue(all(tool["practice"] for tool in plan["tools"]))
+        updated = self.request(f"/preparation/{plan['id']}", "PATCH", {"index": 0, "done": True})
+        self.assertEqual(updated["tools"], plan["tools"])
+        manual = self.request("/preparation", "POST", {"company": "Google", "role": "Cloud Engineer"})
+        self.assertIn("Google Kubernetes Engine and Cloud Monitoring", [tool["name"] for tool in manual["tools"]])
+        custom = self.request("/preparation", "POST", {"company": "Example", "role": "Backend Developer"})
+        self.assertFalse(any(tool["priority"] == "Company ecosystem" for tool in custom["tools"]))
+
     def test_private_records_and_account_deletion(self):
         resume = self.request("/resumes", "POST", {"name": "Test Candidate"})
         self.request("/auth/logout", "POST")
@@ -98,6 +138,29 @@ class CandidateFlow(TestCase):
         self.request("/auth/me", "DELETE")
         self.request("/auth/me", status=401)
         self.request("/auth/login", "POST", {key: self.account[key] for key in ("email", "password")}, 401)
+
+    def test_login_log_records_registrations_and_successful_sign_ins(self):
+        credentials = {key: self.account[key] for key in ("email", "password")}
+        registration = json.loads(self.login_log.read_text())
+        self.assertEqual(registration["event"], "registration")
+        self.assertEqual(registration["name_prefix"], "Test")
+        self.request("/auth/register", "POST", self.account, 409)
+        self.request("/auth/login", "POST", {**credentials, "password": "incorrect-password"}, 401)
+        self.assertEqual(len(self.login_log.read_text().splitlines()), 1)
+        for name in ("Aarav", "Amy", "Jo", "A"):
+            self.request("/auth/me", "PATCH", {"name": name})
+            self.request("/auth/login", "POST", credentials)
+        events = [json.loads(line) for line in self.login_log.read_text().splitlines()[1:]]
+        self.assertEqual([item["name_prefix"] for item in events], ["Aara", "Am", "Jo", "A"])
+        for event in events:
+            self.assertEqual(set(event), {"event", "timestamp", "name_prefix", "email_prefix"})
+            self.assertEqual(event["event"], "login")
+            self.assertEqual(event["email_prefix"], "can")
+        summary = self.app.test_cli_runner().invoke(args=["users-summary"])
+        self.assertEqual(summary.exit_code, 0)
+        self.assertEqual(json.loads(summary.output), {
+            "registered_accounts": 1, "accounts": [{"name_prefix": "A", "email_prefix": "can"}],
+        })
 
     def test_practical_sql_and_invalid_submissions(self):
         attempt = self.request("/verification/generate", "POST", {"skill": "SQL", "mode": "Practical"})

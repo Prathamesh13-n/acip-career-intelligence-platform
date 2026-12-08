@@ -75,6 +75,26 @@ For a clean shutdown that preserves your data, run `docker compose down`. Kubern
 node infrastructure/docker/smoke.mjs http://127.0.0.1:8000
 ```
 
+### Inspect successful sign-ins and registrations
+
+ACIP appends one JSON line per successful registration or password sign-in to a private `login-events.jsonl` file. Each entry contains an event type, a UTC timestamp, up to four letters from the first name, and up to three characters from the part of the email before `@`. First names shorter than four letters show up to two. Existing sign-in entries created before event types were added have no `event` field.
+
+In Docker, view the entries and count them from the project root:
+
+```powershell
+$events = @(docker compose exec -T app cat /acip/backend/instance/login-events.jsonl)
+$events
+$events.Count
+```
+
+For local Flask, the file is `backend/instance/login-events.jsonl`. The count includes successful registrations and sign-ins. A user can appear several times.
+
+To list all current registered accounts with masked names and emails, including accounts created before logging was enabled:
+
+```powershell
+docker compose exec -T app python -m flask --app backend/wsgi.py users-summary
+```
+
 ## Optional integrations
 
 **GitHub account connection.** Register a GitHub OAuth app and set `ACIP_GITHUB_CLIENT_ID`, `ACIP_GITHUB_CLIENT_SECRET` and `ACIP_GITHUB_REDIRECT_URI`. Use `http://127.0.0.1:5000/api/github/callback` for Flask or `http://127.0.0.1:8000/api/github/callback` for Compose. The address used to start the connection must match the callback origin so the app receives its session cookie. Public repository reviews work without an OAuth connection. [GitHub OAuth documentation](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)

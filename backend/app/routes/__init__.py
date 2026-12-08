@@ -249,11 +249,12 @@ def skills():
         name = attempt["skill"]
         current = result.setdefault(name.casefold(), {"name": name, "score": None})
         if "score" in attempt:
-            if current.get("status") == "Verified" and attempt.get("method") != "Practical test":
+            if current.get("status") == "Verified" and not attempt.get("exercise"):
                 continue
             current.update(score=attempt["score"], status=attempt["status"], evaluated=attempt["evaluated"],
                            source=attempt.get("method", "Written rubric"), evidence_id=attempt["id"],
-                           confidence="High" if attempt["status"] == "Verified" else "Preliminary")
+                           confidence=("Exercise-level" if attempt.get("method") == "Dataset exercise"
+                                       else "High" if attempt["status"] == "Verified" else "Preliminary"))
         elif current["score"] is None:
             current["status"] = "Assessment Incomplete"
     return sorted(result.values(), key=lambda skill: skill["name"].lower())
@@ -305,15 +306,21 @@ def submit_assessment():
     answer = value(data, "answer")
     practical = bool(record.exercise)
     if practical:
-        score, covered, missing = grade(answer)
+        try:
+            score, covered, missing = grade(record.exercise, answer)
+        except ValueError as error:
+            abort(400, str(error))
     else:
         score, covered, missing = evaluate(answer, ASSESSMENTS[record.data["skill"]][1])
     status = "Partially Verified" if score >= 67 else "Not Yet Verified"
     if practical and score == 100:
         status = "Verified"
+    method = "Written rubric"
+    if practical:
+        method = "Practical test" if record.exercise == EXERCISES["SQL"]["id"] else "Dataset exercise"
     return save("assessment", {**record.data, "answer": answer, "score": score,
                                "covered": covered, "missing": missing, "status": status,
-                               "evaluated": timestamp(), "method": "Practical test" if practical else "Written rubric"}, record)
+                               "evaluated": timestamp(), "method": method}, record)
 
 
 @api.get("/verification/result/<identifier>")

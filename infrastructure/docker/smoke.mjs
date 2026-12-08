@@ -45,6 +45,17 @@ if (mode === 'verify') {
   const answer = 'SELECT customers.id AS customer_id, COUNT(orders.id) AS order_count FROM customers LEFT JOIN orders ON customers.id = orders.customer_id GROUP BY customers.id ORDER BY customers.id'
   const result = await post('/api/verification/submit', { id: attempt.id, answer })
   assert.equal(result.status, 'Verified')
+  const dataAnswers = {
+    Excel: { east_total: 175, west_total: 80, closed_count: 3, closed_average: 85 },
+    Python: { valid_rows: 3, rejected_rows: 3, sales_total: 80.5 },
+    Statistics: { mean: 5, median: 3, range: 7, sample_size: 5 },
+  }
+  for (const [skill, values] of Object.entries(dataAnswers)) {
+    const exercise = await post('/api/verification/generate', { skill, mode: 'Practical' })
+    const assessment = await post('/api/verification/submit', { id: exercise.id, answer: JSON.stringify(values) })
+    assert.equal(assessment.score, 100)
+    assert.equal(assessment.method, 'Dataset exercise')
+  }
   const interview = await post('/api/interviews/start', { role: 'Backend Developer', style: 'HR' })
   const followUp = await post('/api/interviews/' + interview.id + '/answer', { answer: 'The situation involved a deadline.' })
   assert.match(followUp.question, /action/)
@@ -61,5 +72,5 @@ if (mode === 'verify') {
   assert.match(metrics, /acip_process_cpu_seconds_total/)
   if (stateFile) await writeFile(stateFile, JSON.stringify({ credentials, resume: resume.id, attachment: attachment.file_id }), { flag: 'wx' })
   else await request('/api/auth/me', { method: 'DELETE' })
-  console.log('Frontend, authentication, database, PDF, SQL assessment, interviews, file storage, roadmaps and metrics passed.')
+  console.log('Frontend, authentication, database, PDF, SQL and dataset assessments, interviews, file storage, roadmaps and metrics passed.')
 }

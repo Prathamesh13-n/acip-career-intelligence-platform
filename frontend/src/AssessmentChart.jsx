@@ -21,13 +21,13 @@ export default function AssessmentChart({ series }) {
   const points = {
     labels: series.map((item, index) => 'Attempt ' + (index + 1) + ' · ' + new Date(item.evaluated).toLocaleDateString()),
     datasets: [{
-      label: 'Rubric coverage (%)',
+      label: 'Assessment score (%)',
       data: series.map(item => item.score),
       borderColor: accent,
       backgroundColor: accent,
     }],
   }
-  return <Line aria-label="Rubric coverage over time" role="img" data={points}
+  return <Line aria-label="Assessment score over time" role="img" data={points}
     options={{
       animation: false,
       color: text,

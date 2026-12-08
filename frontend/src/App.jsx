@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useState } from 'react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { Activity, ArrowDownRight, ArrowRight, ArrowUpRight, Briefcase, Building2, ChartNoAxesCombined, Check, ChevronRight, Compass, FileCheck, FileText, FolderGit2, LayoutDashboard, LogIn, Map, Menu, Mic, ScanLine, Settings, ShieldCheck, X } from 'lucide-react'
 import { api } from './api'
@@ -112,7 +112,7 @@ function Overview({ user }) {
     </section>
     {user && data && <section className="overview-bottom">
       <article className="panel overview-panel"><div className="section-head"><h2>Recent assessments</h2><Link to="/verification">Practice <ChevronRight size={15} /></Link></div>
-        {data.assessments.length ? <ul className="plain-list">{data.assessments.map(item => <li key={item.id}><strong>{item.skill}</strong><span>{item.score}% rubric coverage · {item.status}</span></li>)}</ul> : <p>Complete a skill assessment to record your first result.</p>}
+        {data.assessments.length ? <ul className="plain-list">{data.assessments.map(item => <li key={item.id}><strong>{item.skill}</strong><span>{item.score}% · {item.status}</span></li>)}</ul> : <p>Complete a skill assessment to record your first result.</p>}
       </article>
       <article className="panel overview-panel"><div className="section-head"><h2>Next roadmap tasks</h2><Link to="/roadmap">View plan <ChevronRight size={15} /></Link></div>
         {roadmap?.tasks.some(task => !task.done) ? <ul className="plain-list">{roadmap.tasks.filter(task => !task.done).slice(0, 3).map(task => <li key={task.skill}><strong>{task.skill}</strong><span>Week {task.week}</span></li>)}</ul> : <p>{roadmap ? 'All tasks in your latest plan are complete.' : 'Generate a plan to get a week-by-week list.'}</p>}
@@ -172,6 +172,9 @@ export default function App() {
   const [open, setOpen] = useState(false)
   const location = useLocation()
   const current = groups.flatMap(([, links]) => links).find(([, path]) => path === location.pathname)
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0)
+  }, [location.pathname])
   useEffect(() => {
     let active = true
     api('/auth/me').then(result => { if (active) setUser(result) }).catch(err => {

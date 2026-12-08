@@ -27,7 +27,7 @@ The user owns resumes, comparison reports, assessment attempts, interviews, proj
 | Resume Studio | Saved resumes, editable sections, template preview and PDF export |
 | ATS Analyzer | PDF and DOCX text extraction, uploaded or pasted description, estimated score, missing terms and report PDF |
 | Digital Twin | Skill status, score, source, confidence, date and history |
-| Skill Verification | Practical SQL exercise with bounded execution, written scenarios for other supported skills |
+| Skill Verification | Bounded SQL execution, dataset exercises for Python, Excel and Statistics, and written scenarios |
 | Interviews | Technical and HR interviews with follow-ups based on rubric gaps and optional model feedback |
 | Projects | GitHub identity connection when configured, bounded public repository review, reflection and private attachments |
 | Career planning | Role skill gaps, ordered learning tasks, related roles, public job search, listing saves and application statuses |
@@ -50,7 +50,7 @@ Use the [setup and verification guide](../../README.md) for the automated test a
 
 ## Limitations
 
-The ATS report estimates compatibility from text. The practical execution suite currently verifies SQL, while written assessments cover the other supported skills. Repository review examines a bounded sample of public files. Live GitHub OAuth requires app credentials. Offline rubrics support the complete candidate workflow, and optional NLP and LLM features require local models or a configured provider. The job feed reflects availability and the source's publication schedule.
+The ATS report estimates compatibility from text. Practical SQL checks query behavior. Python, Excel and Statistics exercises check computed results submitted as JSON. Repository review examines a bounded sample of public files. Live GitHub OAuth requires app credentials. Offline rubrics support the candidate workflow, and optional NLP and LLM features require local models or a configured provider. The job feed reflects availability and the source's publication schedule.
 
 ## Sources
 

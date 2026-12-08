@@ -1,3 +1,4 @@
+import json
 from io import BytesIO
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -112,6 +113,33 @@ class CandidateFlow(TestCase):
         another = self.request("/verification/generate", "POST", {"skill": "SQL", "mode": "Practical"})
         rejected = self.request("/verification/submit", "POST", {"id": another["id"], "answer": "SELECT 1"})
         self.assertEqual(rejected["score"], 0)
+
+    def test_practical_data_exercises(self):
+        cases = {
+            "Statistics": {"mean": 5, "median": 3, "range": 7, "sample_size": 5},
+            "Excel": {"east_total": 175, "west_total": 80, "closed_count": 3, "closed_average": 85},
+            "Python": {"valid_rows": 3, "rejected_rows": 3, "sales_total": 80.5},
+        }
+        self.assertTrue(cases.keys() <= set(self.request("/catalog")["practical"]))
+        for skill, expected in cases.items():
+            with self.subTest(skill=skill):
+                attempt = self.request("/verification/generate", "POST", {"skill": skill, "mode": "Practical"})
+                self.request("/verification/submit", "POST", {"id": attempt["id"], "answer": "not JSON"}, 400)
+                result = self.request("/verification/submit", "POST", {
+                    "id": attempt["id"], "answer": json.dumps(expected),
+                })
+                self.assertEqual(result["score"], 100)
+                self.assertEqual(result["status"], "Verified")
+                self.assertEqual(result["method"], "Dataset exercise")
+        attempt = self.request("/verification/generate", "POST", {"skill": "Statistics", "mode": "Practical"})
+        result = self.request("/verification/submit", "POST", {
+            "id": attempt["id"], "answer": json.dumps({**cases["Statistics"], "range": 0}),
+        })
+        self.assertEqual(result["score"], 75)
+        self.assertEqual(result["missing"], ["range"])
+        self.assertEqual(result["status"], "Partially Verified")
+        stats = next(item for item in self.request("/twin")["skills"] if item["name"] == "Statistics")
+        self.assertEqual((stats["score"], stats["source"]), (75, "Dataset exercise"))
 
     def test_legacy_migration_preserves_id_and_is_idempotent(self):
         user = self.request("/auth/me")

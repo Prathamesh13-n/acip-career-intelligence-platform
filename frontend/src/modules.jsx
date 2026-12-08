@@ -14,17 +14,21 @@ const emptyResume = { ...Object.fromEntries(Object.keys(fieldNames).map(key => [
 const statuses = ['Saved', 'Applied', 'Interview', 'Offer', 'Closed']
 
 function useResource(path) {
-  const [result, setResult] = useState({ path: null, value: null, error: '' })
+  const [revision, setRevision] = useState(0)
+  const [result, setResult] = useState({ path: null, revision: -1, value: null, error: '' })
   useEffect(() => {
     let active = true
-    api(path).then(value => { if (active) setResult({ path, value, error: '' }) })
-      .catch(err => { if (active) setResult({ path, value: null, error: err.message }) })
+    api(path).then(value => { if (active) setResult({ path, revision, value, error: '' }) })
+      .catch(err => { if (active) setResult({ path, revision, value: null, error: err.message }) })
     return () => { active = false }
-  }, [path])
+  }, [path, revision])
   const setValue = useCallback(update => {
-    setResult(current => ({ path, error: '', value: typeof update === 'function' ? update(current.value) : update }))
-  }, [path])
-  return result.path === path ? { ...result, setValue } : { path, value: null, error: '', setValue }
+    setResult(current => ({ path, revision, error: '', value: typeof update === 'function' ? update(current.value) : update }))
+  }, [path, revision])
+  const refresh = () => setRevision(current => current + 1)
+  return result.path === path && result.revision === revision
+    ? { ...result, setValue, refresh }
+    : { path, value: null, error: '', setValue, refresh }
 }
 
 function useAction() {
@@ -206,7 +210,7 @@ export function Twin() {
       {!!skillOptions.length && <div className="progress-chart">
         <Select label="Skill to chart" options={skillOptions} initial={selected || skillOptions[0]} onChange={event => setSelected(event.target.value)} />
         {series.length > 1 ? <Suspense fallback={<p role="status">Loading chart…</p>}><AssessmentChart series={series} /></Suspense>
-          : <p>Complete another assessment for this skill to see how your rubric coverage changes.</p>}
+          : <p>Complete another assessment for this skill to see how your score changes.</p>}
       </div>}
       <ul className="plain-list">{evidence.value?.map(item => <li key={item.id}><strong>{item.skill}</strong><span>{new Date(item.created).toLocaleDateString()} · {item.status}{item.score == null ? '' : ' · ' + item.score + '%'}</span></li>)}</ul>
     </article>
@@ -251,12 +255,13 @@ export function Verification() {
   return <><Header title="Skill Verification" description="Practice applying a skill and collect preliminary rubric feedback." />
     <div className="two-columns"><article className="panel"><h2>Start an assessment</h2><State action={action} resource={catalog} /><form onSubmit={start}>
       <Select label="Assessment type" name="mode" initial={mode} options={['Practical', 'Written rubric']} onChange={event => setMode(event.target.value)} />
+      {mode === 'Practical' && <p>SQL checks your query. Python, Excel and Statistics check the results you calculate from a sample dataset.</p>}
       {!!relevant.length && <p>Skills in your profile with practice available: {relevant.join(', ')}.</p>}
       <Select key={mode} label="Skill" name="skill" options={assessmentOptions} /><Submit busy={action.busy || !resource.value}>Generate question</Submit>
     </form>
     {active && <div className="subsection"><h3>{active.skill}</h3><p>{active.question}</p>
-      {active.score == null ? <form onSubmit={submit}><label>{active.exercise ? 'Your SQL query' : 'Your explanation'}<textarea className={active.exercise ? 'code-entry' : undefined} required rows={6} maxLength={10000} value={answer} onChange={event => setAnswer(event.target.value)} /></label><Submit busy={action.busy}>Submit answer</Submit></form> :
-        <><p><strong>{active.score}% {active.exercise ? 'of test cases passed' : 'rubric coverage'}</strong> · {active.status}</p><p>{active.missing.length ? 'Revisit: ' + active.missing.join(', ') : active.exercise ? 'All practical cases passed.' : 'All rubric topics mentioned.'}</p><Link to="/digital-twin">Open Digital Twin</Link></>}
+      {active.score == null ? <form onSubmit={submit}><label>{active.exercise === 'order-count' ? 'Your SQL query' : active.exercise ? 'Your results (JSON)' : 'Your explanation'}<textarea className={active.exercise ? 'code-entry' : undefined} required rows={6} maxLength={10000} value={answer} onChange={event => setAnswer(event.target.value)} /></label><Submit busy={action.busy}>Submit answer</Submit></form> :
+        <><p><strong>{active.score}% {active.exercise ? 'of practical checks passed' : 'rubric coverage'}</strong> · {active.status}</p><p>{active.missing.length ? 'Revisit: ' + active.missing.join(', ') : active.exercise ? 'All practical checks passed.' : 'All rubric topics mentioned.'}</p><Link to="/digital-twin">Open Digital Twin</Link></>}
     </div>}</article>
     <article className="panel"><h2>Past attempts</h2><State resource={resource} />
       {resource.value?.length === 0 && <p>Start an assessment to see it here.</p>}
@@ -407,6 +412,11 @@ export function Jobs({ user }) {
     const data = formData(event)
     setFilters(new URLSearchParams(data).toString())
     setRecommended(false)
+    resource.refresh()
+  }
+  function showRecommendations() {
+    setRecommended(true)
+    resource.refresh()
   }
   function save(id) {
     action.run(async () => {
@@ -419,7 +429,7 @@ export function Jobs({ user }) {
       <div className="two-columns"><label>Title or skill<input name="q" type="search" maxLength={100} defaultValue={user?.goal || ''} /></label>
         <label>Location<input name="location" type="search" maxLength={100} placeholder="For example, India" /></label></div>
       <div className="toolbar"><button className="button primary">Search jobs</button>
-        {user && <><button className="button outline" type="button" onClick={() => setRecommended(true)}>Recommended for me</button><Link to="/applications">Open Application Tracker</Link></>}
+        {user && <><button className="button outline" type="button" onClick={showRecommendations}>Recommended for me</button><Link to="/applications">Open Application Tracker</Link></>}
       </div>
     </form><p>Remote listings provided by <a href="https://remotive.com/" target="_blank" rel="noreferrer">Remotive</a>. Listings link directly to the source.</p></article>
     <section className="spaced"><State action={action} resource={resource.path === endpoint ? resource : { value: null }} />

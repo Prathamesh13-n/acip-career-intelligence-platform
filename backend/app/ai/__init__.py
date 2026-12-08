@@ -79,3 +79,19 @@ def ats(resume, description):
         "score": round(100 * len(found) / len(required)) if required else None,
         "matched": found, "missing": missing, "suggestions": suggestions,
     }
+
+
+def ats_report(analysis):
+    missing = analysis["missing"]
+    return {
+        **analysis,
+        "required_count": len(analysis["matched"]) + len(missing),
+        "next_steps": [
+            {"term": term, "practice": LEARNING.get(term, (
+                f"Check how the job description uses {term}. If you have relevant experience, "
+                "document what you did and the result.",
+                None,
+            ))[0]}
+            for term in missing[:12]
+        ],
+    }

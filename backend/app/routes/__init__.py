@@ -15,7 +15,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.datastructures import FileStorage
 from werkzeug.utils import secure_filename
 
-from ..ai import ASSESSMENTS, LEARNING, ROLES, ats, evaluate
+from ..ai import ASSESSMENTS, LEARNING, ROLES, ats, ats_report, evaluate
+from ..ai.interviews import follow_up, starting_question
 from ..ai.practical import EXERCISES, grade
 from ..ai.providers import interview_feedback, semantic_similarity
 from ..models import Record, User, db, timestamp
@@ -24,6 +25,7 @@ from ..services import RESUME_FIELDS, analysis_pdf, extract, to_pdf
 from ..services.career import COMPANIES, load_listings, search
 from ..services.github import oauth_config, oauth_identity, review_repository
 from ..services.login_log import record_login
+from ..services.preparation import preparation_tools
 from ..services.storage import storage
 
 api = Blueprint("api", __name__)
@@ -224,14 +226,14 @@ def analyze(identifier=None):
     data = payload()
     resume = "\n".join(owned("resume", identifier).data.values()) if identifier else value(data, "resume", 30000)
     description = value(data, "description", 30000)
-    return save("analysis", {**ats(resume, description), "resume_id": identifier,
-                             "semantic": semantic_similarity(resume, description)})
+    return ats_report(save("analysis", {**ats(resume, description), "resume_id": identifier,
+                                        "semantic": semantic_similarity(resume, description)}))
 
 
 @api.get("/analyses")
 @private
 def analyses():
-    return jsonify(listing("analysis"))
+    return jsonify([ats_report(item) for item in listing("analysis")])
 
 
 @api.post("/analyses/<identifier>/download")
@@ -351,18 +353,17 @@ def interviews():
     difficulty = value(data, "difficulty", 20, False) or "Standard"
     if level not in {"Entry level", "Experienced"} or difficulty not in {"Standard", "Advanced"}:
         abort(400, "Select an available experience level and difficulty.")
-    skill = ROLES[role][0]
-    question, criteria = ASSESSMENTS.get(skill, (f"Describe a project where you used {skill}.", ["design", "test", "result"]))
-    if style == "HR":
-        question, criteria = "Describe a time you resolved a difficult team disagreement.", ["situation", "action", "result"]
-    if level == "Experienced":
-        question += " Explain what you owned and how you measured the result."
-    if difficulty == "Advanced":
-        question += " Include a trade-off and describe how you validated your decision."
-        criteria = [*criteria, "trade-off", "validated"]
+    question, criteria = starting_question(role, style, level, difficulty, interview_history(role, style))
     return save("interview", {"role": role, "style": style, "question": question,
                               "level": level, "difficulty": difficulty,
                               "criteria": criteria, "answers": [], "complete": False}) | {"criteria": None}
+
+
+def interview_history(role, style, exclude=None):
+    query = records("interview").filter_by(role=role, style=style)
+    if exclude:
+        query = query.filter(RECORD_TYPES["interview"].id != exclude)
+    return [record.data for record in query]
 
 
 @api.get("/interviews/<identifier>/question")
@@ -383,10 +384,11 @@ def interview(identifier):
             if len(answers) >= 3:
                 data = {**data, "answers": answers, "complete": True, "question": None}
             else:
-                question = (f"Explain how you would apply {missing[0]} in that scenario."
-                            if missing else "What trade-offs did you consider, and how would you test the outcome?")
+                question, criteria = follow_up(
+                    answers, missing, data, interview_history(data["role"], data["style"], record.id)
+                )
                 data = {**data, "answers": answers, "question": question,
-                        "criteria": missing or ["trade-off", "test", "outcome"]}
+                        "criteria": criteria}
         else:
             data = {**data, "complete": True, "question": None}
         save("interview", data, record)
@@ -614,7 +616,7 @@ def applications(identifier=None):
 @private
 def preparation(identifier=None):
     if request.method == "GET":
-        return jsonify(listing("preparation"))
+        return jsonify([preparation_report(item) for item in listing("preparation")])
     if identifier:
         record = owned("preparation", identifier)
         data = payload()
@@ -632,8 +634,8 @@ def preparation(identifier=None):
             completed.add(index)
         else:
             completed.discard(index)
-        return save("preparation", {**record.data, "done": len(completed) == len(tasks),
-                                    "completed": sorted(completed)}, record)
+        return preparation_report(save("preparation", {**record.data, "done": len(completed) == len(tasks),
+                                                        "completed": sorted(completed)}, record))
     data = payload()
     company, role = value(data, "company", 120), value(data, "role", 100)
     if role not in ROLES:
@@ -659,18 +661,35 @@ def company_plan(identifier):
 
 
 def make_plan(company, role, identifier=None):
+    if identifier is None:
+        identifier = next((key for key, entry in COMPANIES.items()
+                           if entry["name"].casefold() == company.casefold()), None)
     known = {skill["name"].casefold() for skill in skills() if skill["status"] == "Verified"}
     gaps = [skill for skill in ROLES[role] if skill.casefold() not in known]
     tasks = [
         f"Explain a project that demonstrates {ROLES[role][0]}.",
         "Describe a situation where you acted on difficult feedback.",
-        "A process takes 40 minutes and improves by 25 percent. Calculate its new duration and explain your interpretation.",
+        "A 40-minute process takes 25 percent less time after an improvement. Calculate the new duration.",
         "Review the company's official careers page and write down two questions."
     ]
     if identifier:
         tasks.append(COMPANIES[identifier]["practice"])
-    return save("preparation", {"company": company, "role": role, "done": False,
-                                "tasks": tasks, "completed": [], "company_id": identifier, "gaps": gaps})
+    tools = preparation_tools(role, identifier, gaps)
+    first = next((tool for tool in tools if tool["priority"] == "Practice next"), tools[0])
+    tasks.append(f"Practice with {first['name']}. {first['practice']}")
+    if identifier:
+        ecosystem = tools[-1]
+        tasks.append(f"Explore {ecosystem['name']}. {ecosystem['practice']}")
+    return preparation_report(save("preparation", {"company": company, "role": role, "done": False,
+                                                    "tasks": tasks, "completed": [], "company_id": identifier, "gaps": gaps}))
+
+
+def preparation_report(plan):
+    identifier = plan.get("company_id")
+    if not identifier:
+        identifier = next((key for key, entry in COMPANIES.items()
+                           if entry["name"].casefold() == plan["company"].casefold()), None)
+    return {**plan, "tools": preparation_tools(plan["role"], identifier, plan.get("gaps", []))}
 
 
 @api.get("/dashboard")

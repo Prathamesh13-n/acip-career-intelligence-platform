@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+import pymupdf
 from docx import Document
 
 from app import create_app
@@ -37,6 +38,14 @@ class CandidateFlow(TestCase):
         analysis = self.request(f"/resumes/{identifier}/analyze", "POST", {"description": "Python and SQL"})
         self.assertEqual(analysis["score"], 50)
         self.assertEqual(analysis["missing"], ["SQL"])
+        self.assertEqual(analysis["required_count"], 2)
+        self.assertEqual(analysis["next_steps"][0]["term"], "SQL")
+        report = self.client.post("/api/analyses/" + analysis["id"] + "/download")
+        self.assertEqual(report.status_code, 200)
+        with pymupdf.open(stream=report.data, filetype="pdf") as pdf:
+            text = "\n".join(page.get_text() for page in pdf)
+        self.assertIn("1 of 2", text)
+        self.assertIn("Practice and evidence checklist", text)
         self.assertIsNone(self.request("/twin")["skills"][0]["score"])
         response = self.client.post(f"/api/resumes/{identifier}/download")
         self.assertTrue(response.data.startswith(b"%PDF"))
@@ -88,6 +97,35 @@ class CandidateFlow(TestCase):
         record = self.request("/applications", "POST", {"company": "Example", "role": "Analyst", "status": "Saved"})
         self.assertEqual(self.request("/applications/" + record["id"], "PATCH", {"status": "Applied"})["status"], "Applied")
         self.assertEqual(self.request("/applications")[0]["status"], "Applied")
+
+    def test_repeat_interviews_rotate_questions(self):
+        for style in ("Technical", "HR"):
+            with self.subTest(style=style):
+                settings = {"role": "Data Analyst", "style": style}
+                first = self.request("/interviews/start", "POST", settings)
+                first_followup = self.request(f"/interviews/{first['id']}/answer", "POST",
+                                              {"answer": "I would review the situation carefully."})
+                second = self.request("/interviews/start", "POST", settings)
+                self.assertNotEqual(first["question"], second["question"])
+                path = f"/interviews/{second['id']}/answer"
+                followup = self.request(path, "POST", {"answer": "I would review the situation carefully."})
+                another = self.request(path, "POST", {"answer": "I would review the situation carefully."})
+                self.assertNotEqual(first_followup["question"], followup["question"])
+                self.assertEqual(len({second["question"], followup["question"], another["question"]}), 3)
+                report = self.request(path, "POST", {"answer": "I would test the result."})
+                self.assertTrue(report["complete"])
+                self.assertEqual(len(report["answers"]), 3)
+
+    def test_company_tool_report_is_specific_and_survives_progress_updates(self):
+        plan = self.request("/companies/microsoft/prepare", "POST", {"role": "Data Analyst"})
+        self.assertIn("Power BI and Azure SQL", [tool["name"] for tool in plan["tools"]])
+        self.assertTrue(all(tool["practice"] for tool in plan["tools"]))
+        updated = self.request(f"/preparation/{plan['id']}", "PATCH", {"index": 0, "done": True})
+        self.assertEqual(updated["tools"], plan["tools"])
+        manual = self.request("/preparation", "POST", {"company": "Google", "role": "Cloud Engineer"})
+        self.assertIn("Google Kubernetes Engine and Cloud Monitoring", [tool["name"] for tool in manual["tools"]])
+        custom = self.request("/preparation", "POST", {"company": "Example", "role": "Backend Developer"})
+        self.assertFalse(any(tool["priority"] == "Company ecosystem" for tool in custom["tools"]))
 
     def test_private_records_and_account_deletion(self):
         resume = self.request("/resumes", "POST", {"name": "Test Candidate"})

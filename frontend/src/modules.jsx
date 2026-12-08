@@ -183,11 +183,16 @@ export function Ats() {
       <Submit busy={action.busy}>Compare resume</Submit>
     </form><div className="stack"><State resource={history} />
       {history.value?.length === 0 && <article className="panel"><h2>Comparison report</h2><p>Your report will appear after you submit a comparison.</p></article>}
-      {history.value?.map(item => <article className="panel" key={item.id}><p className="eyebrow">{new Date(item.created).toLocaleDateString()} · ESTIMATED KEYWORD COMPATIBILITY</p><h2 className="score">{item.score == null ? 'Unavailable' : item.score + '%'}</h2>
-        <p>This estimate uses keyword overlap. Employers may use different screening criteria.</p>
+      {history.value?.map(item => <article className="panel" key={item.id}>
+        <p className="eyebrow">{new Date(item.created).toLocaleDateString()} · ATS COMPARISON REPORT</p><h2 className="score">{item.score == null ? 'Unavailable' : item.score + '%'}</h2>
+        <p>{item.required_count ? <><strong>{item.matched.length} of {item.required_count} job description terms matched.</strong> {item.missing.length} missing.</> : 'The job description contained no comparison terms.'}</p>
+        <p>This estimate measures keyword overlap. Employers may use different screening criteria.</p>
         {item.semantic != null && <p>Local semantic similarity: <strong>{item.semantic}%</strong></p>}
-        <h3>Matched terms</h3><p>{item.matched.join(', ') || 'None found'}</p><h3>Missing terms</h3><p>{item.missing.join(', ') || 'None identified'}</p>
-        {item.suggestions.length > 0 && <ul>{item.suggestions.map(suggestion => <li key={suggestion}>{suggestion}</li>)}</ul>}
+        <div className="subsection"><h3>Matched terms</h3><p>{item.matched.join(', ') || 'None found'}</p><h3>Missing terms</h3><p>{item.missing.join(', ') || 'None identified'}</p></div>
+        {item.suggestions.length > 0 && <div className="subsection"><h3>Resume review</h3><ul>{item.suggestions.map(suggestion => <li key={suggestion}>{suggestion}</li>)}</ul></div>}
+        {!!item.next_steps?.length && <div className="subsection"><h3>Practice and evidence checklist</h3><p>After practicing, add evidence only for skills you can demonstrate.</p>
+          <ul className="plain-list">{item.next_steps.map(step => <li key={step.term}><div><strong>{step.term}</strong><span>{step.practice}</span></div></li>)}</ul>
+        </div>}
         <button type="button" className="button outline" disabled={action.busy} onClick={() => action.run(async () => downloadPdf(await api('/analyses/' + item.id + '/download', { method: 'POST' }), 'ats-report.pdf'))}><Download size={16} /> Download report</button></article>)}
     </div></div></>
 }
@@ -304,8 +309,16 @@ export function Interviews() {
     {active && <div className="subsection"><h3>{active.role} · {active.style}</h3>
       {!active.complete && <form onSubmit={respond}><p>Question {active.answers.length + 1} of 3</p><p><strong>{active.question}</strong></p>
         <label>Your answer<textarea required rows={6} maxLength={10000} value={answer} onChange={event => setAnswer(event.target.value)} /></label><Submit busy={action.busy}>Submit answer</Submit></form>}
-      {active.complete && <h3>Interview report</h3>}
-      {active.answers.map((item, index) => <div className="subsection" key={index}><strong>{item.question}</strong><p>{item.score}% rubric coverage. {item.missing.length ? 'Revisit: ' + item.missing.join(', ') + '.' : 'All rubric topics were mentioned.'}</p>{item.feedback && <p><strong>AI coaching</strong> {item.feedback}</p>}</div>)}
+      {active.complete && <div className="subsection"><h3>Interview report</h3>
+        <p>{active.answers.length ? <><strong>{Math.round(active.answers.reduce((total, item) => total + item.score, 0) / active.answers.length)}% average rubric coverage.</strong> {active.answers.length} of 3 questions answered.</> : 'No questions were answered.'}</p>
+        <p>Use the rubric topics below to practice more specific examples for your next session.</p>
+      </div>}
+      {active.answers.map((item, index) => <div className="subsection" key={index}><strong>{index + 1}. {item.question}</strong><p>{item.score}% rubric coverage</p>
+        <p><strong>Covered:</strong> {item.covered?.join(', ') || 'No rubric topics detected'}</p>
+        <p><strong>Practice next:</strong> {item.missing.length ? item.missing.join(', ') : 'All rubric topics were mentioned'}</p>
+        <details><summary>Review your answer</summary><p className="preserve">{item.answer}</p></details>
+        {item.feedback && <p><strong>AI coaching</strong> {item.feedback}</p>}
+      </div>)}
     </div>}</article>
     <article className="panel"><h2>Interview history</h2><State resource={history} />
       {history.value?.length === 0 && <p>Your practice sessions will appear here.</p>}
@@ -479,12 +492,17 @@ export function Company() {
       <Select label="Target role" name="role" options={catalog.value?.roles || []} /><Submit busy={action.busy || !resource.value}>Create plan</Submit>
     </form><div className="stack"><State resource={resource} />
       {resource.value?.length === 0 && <article className="panel"><h2>Practice plans</h2><p>Create a preparation plan to get role-specific prompts.</p></article>}
-      {resource.value?.map(item => <article className="panel" key={item.id}><h2>{item.company} · {item.role}</h2><p>These general practice prompts are generated for preparation.</p>
-        {!!item.gaps?.length && <p>Skills to practice: {item.gaps.join(', ')}</p>}
+      {resource.value?.map(item => <article className="panel" key={item.id}><h2>{item.company} · {item.role}</h2>
+        {!!item.tools?.length && <div className="subsection"><h3>Tools to practice</h3><p>Use these suggestions to prepare. Check the job posting for the team’s requirements.</p>
+          <ul className="plain-list">{item.tools.map(tool => <li key={tool.name}><div><strong>{tool.name}</strong><span>{tool.practice}</span>
+            {tool.url && <a className="text-link" href={tool.url} target="_blank" rel="noreferrer">Learning guide <ExternalLink size={14} /></a>}
+          </div><span className="badge">{tool.priority}</span></li>)}</ul>
+        </div>}
+        <div className="subsection"><h3>Practice checklist</h3>{!!item.gaps?.length && <p>Skills to practice: {item.gaps.join(', ')}</p>}
         <ul className="task-list">{item.tasks.map((task, index) => <li key={task}><label>
           <input type="checkbox" checked={item.completed ? item.completed.includes(index) : item.done} disabled={action.busy} onChange={event => update(item, index, event.target.checked)} />
           {task}</label></li>)}</ul>
-        <p>{item.completed?.length ?? (item.done ? item.tasks.length : 0)} of {item.tasks.length} completed</p>
+        <p>{item.completed?.length ?? (item.done ? item.tasks.length : 0)} of {item.tasks.length} completed</p></div>
       </article>)}
     </div></div></>
 }

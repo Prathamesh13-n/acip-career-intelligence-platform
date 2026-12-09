@@ -2,7 +2,7 @@ import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import mkstemp
 
 from sqlalchemy import URL
 
@@ -16,8 +16,10 @@ def sqlite_url(instance_path):
     legacy_paths = (backend / "database" / destination.name, Path(instance_path) / destination.name)
     legacy = next((path for path in legacy_paths if path.is_file()), None)
     if legacy is not None and not destination.exists():
-        with TemporaryDirectory(dir=directory) as staging:
-            snapshot = Path(staging) / destination.name
+        descriptor, filename = mkstemp(dir=directory, prefix=".acip-migrate-", suffix=".sqlite3")
+        os.close(descriptor)
+        snapshot = Path(filename)
+        try:
             with closing(sqlite3.connect(legacy.resolve().as_uri() + "?mode=ro", uri=True)) as source:
                 with closing(sqlite3.connect(snapshot)) as target:
                     source.backup(target)
@@ -25,4 +27,6 @@ def sqlite_url(instance_path):
                 os.link(snapshot, destination)
             except FileExistsError:
                 pass
+        finally:
+            snapshot.unlink(missing_ok=True)
     return URL.create("sqlite", database=str(destination))

@@ -20,17 +20,17 @@ npm.cmd run build --prefix frontend
 For regular use, start Flask with the existing environment and frontend build.
 
 ```powershell
-.venv/Scripts/python.exe -m flask --app backend/wsgi.py run
+.\run-backend.cmd
 ```
 
-Open `http://127.0.0.1:5000` for the workspace or `http://127.0.0.1:5000/welcome` for the public landing page. Flask serves both the React build and the API. The local SQLite database is `database/acip.sqlite3`. Flask copies an existing database from its previous backend location on first startup if the new database is absent. Set a stable `ACIP_SECRET_KEY` to keep sessions valid across restarts.
+Open `http://127.0.0.1:5000` for the workspace or `http://127.0.0.1:5000/welcome` for the public landing page. Flask serves both the React build and the API. The launcher uses the local SQLite database at `database/acip.sqlite3` and ignores database overrides from the terminal or Flask dotenv files. Flask copies an existing database from its previous backend location on first startup if the new database is absent. Set a stable `ACIP_SECRET_KEY` to keep sessions valid across restarts.
 
 ### Run the frontend and backend separately for development
 
 **Terminal 1 — Flask backend**
 
 ```powershell
-.venv/Scripts/python.exe -m flask --app backend/wsgi.py run --debug
+.\run-backend.cmd --debug
 ```
 
 The backend listens on port 5000. Check it at `http://127.0.0.1:5000/api/health`.

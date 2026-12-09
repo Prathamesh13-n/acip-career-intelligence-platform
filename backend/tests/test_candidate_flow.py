@@ -63,6 +63,19 @@ class CandidateFlow(TestCase):
         invalid = self.client.post("/api/resumes/upload", data={"file": (BytesIO(b"broken"), "invalid.docx")})
         self.assertEqual(invalid.status_code, 400)
 
+    def test_resume_comparisons_distinguish_missing_technologies(self):
+        job = {"description": "Required skills: Python, Flask, PostgreSQL, Docker, Great Expectations."}
+        partial = self.request("/resumes", "POST", {"name": "Partial", "skills": "Python, Docker"})
+        full = self.request("/resumes", "POST", {
+            "name": "Full", "skills": "Python, Flask, Postgres, Docker, Great Expectations",
+        })
+        partial_report = self.request(f"/resumes/{partial['id']}/analyze", "POST", job)
+        full_report = self.request(f"/resumes/{full['id']}/analyze", "POST", job)
+        self.assertEqual(partial_report["score"], 40)
+        self.assertEqual(partial_report["missing"], ["Flask", "great expectations", "PostgreSQL"])
+        self.assertEqual(full_report["score"], 100)
+        self.assertEqual(full_report["required_count"], 5)
+
     def test_evidence_interview_and_roadmap(self):
         assessment = self.request("/verification/generate", "POST", {"skill": "SQL"})
         self.assertEqual(self.request("/twin")["skills"][0]["status"], "Assessment Incomplete")

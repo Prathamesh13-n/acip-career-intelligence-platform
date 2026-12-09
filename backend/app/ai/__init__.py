@@ -40,6 +40,43 @@ LEARNING = {
     "JavaScript": ("Build an asynchronous search page that handles successful and failed requests.", "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide"),
 }
 
+ATS_SKILLS = {
+    "AWS": ("Amazon Web Services",),
+    "Azure": ("Microsoft Azure",),
+    "BigQuery": ("Google BigQuery",),
+    "C#": ("C Sharp",),
+    "C++": ("C Plus Plus",),
+    "CI/CD": ("continuous integration and delivery",),
+    "Django": (),
+    "FastAPI": (),
+    "Flask": (),
+    "GitHub Actions": (),
+    "Google Cloud": ("GCP", "Google Cloud Platform"),
+    "Java": (),
+    "JavaScript": ("JS",),
+    "Kubernetes": ("K8s",),
+    "MongoDB": (),
+    "MySQL": (),
+    "Node.js": ("NodeJS",),
+    "NumPy": (),
+    "pandas": (),
+    "PostgreSQL": ("Postgres",),
+    "Power BI": ("PowerBI",),
+    "React": ("React.js", "ReactJS"),
+    "Redis": (),
+    "REST API": ("REST APIs", "RESTful API", "RESTful APIs"),
+    "Spring Boot": (),
+    "SQLite": (),
+    "Tableau": (),
+    "Terraform": (),
+    "TypeScript": (),
+}
+
+SKILL_LIST = re.compile(
+    r"^\s*(?:(?:required|preferred|technical) +)?(?:skills|tools|technologies)\s*:\s*(.+)$",
+    re.I | re.M,
+)
+
 
 def terms(text):
     return set(re.findall(r"[a-z][a-z0-9+#./-]*", text.lower()))
@@ -54,20 +91,40 @@ def evaluate(answer, criteria):
     return round(100 * len(covered) / len(criteria)), covered, missing
 
 
+def skill_pattern(terms):
+    alternatives = "|".join(re.escape(term) for term in terms)
+    return re.compile(r"(?<![\w+#])(?:" + alternatives + r")(?![\w+#])", re.I)
+
+
+def comparison_terms(description):
+    skills = {skill: () for group in ROLES.values() for skill in group}
+    skills.update(ATS_SKILLS)
+    variants = {name: skill_pattern((name, *aliases)) for name, aliases in skills.items()}
+    required = {name: pattern for name, pattern in variants.items() if pattern.search(description)}
+    for line in SKILL_LIST.findall(description):
+        for segment in re.split(r"[,;|]", line):
+            term = segment.strip(" .\t")
+            if (not term or len(term) > 48 or len(term.split()) > 4
+                    or not re.search(r"[a-z]", term, re.I)):
+                continue
+            pattern = skill_pattern((term,))
+            if not any(existing.search(term) for existing in variants.values()):
+                required.setdefault(term.casefold(), pattern)
+    if required:
+        return required
+
+    common = {"the", "and", "for", "with", "that", "you", "your", "will", "our", "are", "from", "have",
+              "this", "job", "role", "work", "must", "can", "required", "preferred", "skills"}
+    extracted = {term.rstrip("./-") for term in (keywords(description) or terms(description))}
+    return {term: skill_pattern((term,)) for term in extracted - common if len(term) > 2}
+
+
 def ats(resume, description):
-    known = sorted({skill for skills in ROLES.values() for skill in skills})
-    required = [
-        skill for skill in known
-        if re.search(r"(?<!\w)" + re.escape(skill) + r"(?!\w)", description, re.I)
-    ]
-    if not required:
-        common = {"the", "and", "for", "with", "that", "you", "your", "will", "our", "are", "from", "have", "this", "job", "role", "work", "must", "can"}
-        required = sorted(term for term in (keywords(description) or terms(description)) - common if len(term) > 2)
-    found = [
-        term for term in required
-        if re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", resume, re.I)
-    ]
-    missing = [term for term in required if term not in found]
+    required = comparison_terms(description)
+    found, missing = [], []
+    for term in sorted(required, key=str.casefold):
+        result = found if required[term].search(resume) else missing
+        result.append(term)
     suggestions = []
     if missing:
         suggestions.append("Add relevant examples for missing terms that accurately describe your experience.")

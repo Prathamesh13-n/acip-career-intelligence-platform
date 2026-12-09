@@ -76,7 +76,7 @@ def analysis_pdf(analysis):
         ("Score breakdown", summary + " Employers may use different screening criteria."),
         ("How the score is calculated",
          "Matched terms divided by extracted terms, multiplied by 100 and rounded. "
-         "Matching ignores case and prioritizes known skills, with job description keywords as a fallback. "
+         "Matching ignores case and uses extracted skills or job description keywords. "
          "The result measures keyword overlap."),
         ("Matched terms", ", ".join(matched) or "None identified."),
         ("Missing terms", ", ".join(missing) or "None identified."),

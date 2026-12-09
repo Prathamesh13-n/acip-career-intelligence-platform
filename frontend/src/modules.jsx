@@ -185,11 +185,13 @@ export function Ats() {
       {history.value?.length === 0 && <article className="panel"><h2>Comparison report</h2><p>Your report will appear after you submit a comparison.</p></article>}
       {history.value?.map(item => <article className="panel" key={item.id}>
         <p className="eyebrow">{new Date(item.created).toLocaleDateString()} · ATS COMPARISON REPORT</p><h2 className="score">{item.score == null ? 'Unavailable' : item.score + '%'}</h2>
+        {item.resume_id && <p><strong>Saved resume:</strong> {resumes.value?.find(resume => resume.id === item.resume_id)?.name || 'Saved resume'}</p>}
         <p>{item.required_count ? <><strong>{item.matched.length} of {item.required_count} job description terms matched.</strong> {item.missing.length} missing.</> : 'The job description contained no comparison terms.'}</p>
         <details className="score-method"><summary><Info size={16} /> How this score is calculated</summary>
           <p>Matched terms ÷ extracted terms × 100, rounded to the nearest whole percent. For example, 3 of 4 terms is 75%.</p>
-          <p>ACIP checks for known skills from the job description first. If it finds none, it uses distinct keywords from the description. Matching ignores letter case. Optional semantic similarity is shown separately.</p>
+          <p>New comparisons check known skills and skills explicitly listed in the job description. If none are found, ACIP uses distinct keywords. Common aliases like Postgres and PostgreSQL count as one skill. Optional semantic similarity is shown separately.</p>
           <p>This measures keyword overlap. It does not predict how an employer will screen or rank your application.</p>
+          <p>Different resumes can tie when they match the same number of terms. Compare the matched and missing lists to see the differences.</p>
         </details>
         {item.semantic != null && <p>Local semantic similarity: <strong>{item.semantic}%</strong></p>}
         <div className="subsection"><h3 className="icon-heading"><CircleCheck size={17} /> Matched terms</h3><p>{item.matched.join(', ') || 'None found'}</p><h3 className="icon-heading"><CircleMinus size={17} /> Missing terms</h3><p>{item.missing.join(', ') || 'None identified'}</p></div>

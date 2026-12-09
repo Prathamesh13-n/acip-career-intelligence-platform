@@ -224,7 +224,12 @@ def stored_file(identifier):
 @private
 def analyze(identifier=None):
     data = payload()
-    resume = "\n".join(owned("resume", identifier).data.values()) if identifier else value(data, "resume", 30000)
+    if identifier:
+        saved = owned("resume", identifier).data
+        resume = "\n".join(f"{label}: {saved[key]}" for key, label in RESUME_FIELDS.items()
+                           if key not in {"name", "contact"} and saved.get(key))
+    else:
+        resume = value(data, "resume", 30000)
     description = value(data, "description", 30000)
     return ats_report(save("analysis", {**ats(resume, description), "resume_id": identifier,
                                         "semantic": semantic_similarity(resume, description)}))

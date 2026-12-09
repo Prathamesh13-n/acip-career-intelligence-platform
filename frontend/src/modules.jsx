@@ -1,6 +1,6 @@
 import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { ArrowRight, Download, ExternalLink } from 'lucide-react'
+import { ArrowRight, CircleCheck, CircleMinus, Download, ExternalLink, Info } from 'lucide-react'
 import { api } from './api'
 
 const AssessmentChart = lazy(() => import('./AssessmentChart'))
@@ -186,9 +186,13 @@ export function Ats() {
       {history.value?.map(item => <article className="panel" key={item.id}>
         <p className="eyebrow">{new Date(item.created).toLocaleDateString()} · ATS COMPARISON REPORT</p><h2 className="score">{item.score == null ? 'Unavailable' : item.score + '%'}</h2>
         <p>{item.required_count ? <><strong>{item.matched.length} of {item.required_count} job description terms matched.</strong> {item.missing.length} missing.</> : 'The job description contained no comparison terms.'}</p>
-        <p>This estimate measures keyword overlap. Employers may use different screening criteria.</p>
+        <details className="score-method"><summary><Info size={16} /> How this score is calculated</summary>
+          <p>Matched terms ÷ extracted terms × 100, rounded to the nearest whole percent. For example, 3 of 4 terms is 75%.</p>
+          <p>ACIP checks for known skills from the job description first. If it finds none, it uses distinct keywords from the description. Matching ignores letter case. Optional semantic similarity is shown separately.</p>
+          <p>This measures keyword overlap. It does not predict how an employer will screen or rank your application.</p>
+        </details>
         {item.semantic != null && <p>Local semantic similarity: <strong>{item.semantic}%</strong></p>}
-        <div className="subsection"><h3>Matched terms</h3><p>{item.matched.join(', ') || 'None found'}</p><h3>Missing terms</h3><p>{item.missing.join(', ') || 'None identified'}</p></div>
+        <div className="subsection"><h3 className="icon-heading"><CircleCheck size={17} /> Matched terms</h3><p>{item.matched.join(', ') || 'None found'}</p><h3 className="icon-heading"><CircleMinus size={17} /> Missing terms</h3><p>{item.missing.join(', ') || 'None identified'}</p></div>
         {item.suggestions.length > 0 && <div className="subsection"><h3>Resume review</h3><ul>{item.suggestions.map(suggestion => <li key={suggestion}>{suggestion}</li>)}</ul></div>}
         {!!item.next_steps?.length && <div className="subsection"><h3>Practice and evidence checklist</h3><p>After practicing, add evidence only for skills you can demonstrate.</p>
           <ul className="plain-list">{item.next_steps.map(step => <li key={step.term}><div><strong>{step.term}</strong><span>{step.practice}</span></div></li>)}</ul>

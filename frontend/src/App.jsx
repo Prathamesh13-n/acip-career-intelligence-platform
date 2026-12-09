@@ -1,13 +1,13 @@
 import React, { useEffect, useLayoutEffect, useState } from 'react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
-import { Activity, ArrowDownRight, ArrowRight, ArrowUpRight, Briefcase, Building2, ChartNoAxesCombined, Check, ChevronRight, Compass, FileCheck, FileText, FolderGit2, LayoutDashboard, LogIn, Map, Menu, Mic, ScanLine, Settings, ShieldCheck, X } from 'lucide-react'
+import { Activity, ArrowDownRight, ArrowRight, ArrowUpRight, Briefcase, Building2, ChartNoAxesCombined, Check, ChevronRight, ClipboardList, Compass, FileSearch, FileText, FolderGit2, LayoutDashboard, LogIn, Menu, Mic, Route as RouteIcon, Settings, ShieldCheck, X } from 'lucide-react'
 import { api } from './api'
 import { Applications, Ats, Company, Exploration, Interviews, Jobs, Projects, Resume, Roadmap, SettingsPage, Twin, Verification } from './modules'
 
 const groups = [
-  ['Workspace', [['Overview', '/', LayoutDashboard], ['Digital Twin', '/digital-twin', Activity], ['Resume Studio', '/resumes', FileText], ['ATS Analyzer', '/ats', ScanLine]]],
+  ['Workspace', [['Overview', '/', LayoutDashboard], ['Digital Twin', '/digital-twin', Activity], ['Resume Studio', '/resumes', FileText], ['ATS Analyzer', '/ats', FileSearch]]],
   ['Preparation', [['Skill Verification', '/verification', ShieldCheck], ['Mock Interviews', '/interviews', Mic], ['Project Portfolio', '/projects', FolderGit2]]],
-  ['Career', [['Career Roadmap', '/roadmap', Map], ['Job Discovery', '/jobs', Briefcase], ['Career Alternatives', '/alternatives', Compass], ['Company Prep', '/companies', Building2], ['Application Tracker', '/applications', FileCheck]]],
+  ['Career', [['Career Roadmap', '/roadmap', RouteIcon], ['Job Discovery', '/jobs', Briefcase], ['Career Alternatives', '/alternatives', Compass], ['Company Prep', '/companies', Building2], ['Application Tracker', '/applications', ClipboardList]]],
 ]
 
 function Sidebar({ open, close, user }) {
@@ -36,7 +36,7 @@ function HeroGraphic() {
 
 const actions = [
   { title: 'Build your resume', href: '/resumes', icon: FileText, text: 'Create a professional resume and export it when you’re ready.', color: 'blue' },
-  { title: 'Check your ATS match', href: '/ats', icon: ScanLine, text: 'Compare your resume with a job description to spot missing skills.', color: 'mint' },
+  { title: 'Check your ATS match', href: '/ats', icon: FileSearch, text: 'Compare your resume with a job description to spot missing skills.', color: 'mint' },
   { title: 'Verify your skills', href: '/verification', icon: ShieldCheck, text: 'Complete a practical assessment and build your evidence profile.', color: 'sand' },
 ]
 
@@ -81,7 +81,7 @@ function Overview({ user }) {
   const initials = user ? ', ' + user.name.split(' ')[0] : ''
   return <>
     <div className="page-heading"><div><p className="eyebrow"><span /> CANDIDATE WORKSPACE</p><h1>Career overview</h1><p>Plan your next move and track the work that gets you there.</p></div>
-      <Link className="button outline heading-action" to="/roadmap"><Map size={17} /> Career roadmap</Link>
+      <Link className="button outline heading-action" to="/roadmap"><RouteIcon size={17} /> Career roadmap</Link>
     </div>
     <section className="hero">
       <div className="hero-content"><p className="hero-label"><Compass size={16} /> YOUR CAREER WORKSPACE</p>

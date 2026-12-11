@@ -15,10 +15,10 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.datastructures import FileStorage
 from werkzeug.utils import secure_filename
 
-from ..ai import ASSESSMENTS, LEARNING, ROLES, ats, ats_report, evaluate
-from ..ai.interviews import follow_up, starting_question
+from ..ai import ASSESSMENTS, LEARNING, ROLES, ats, ats_friendliness, ats_report, evaluate
+from ..ai.interviews import follow_up, sample_answer, session_questions
 from ..ai.practical import EXERCISES, grade
-from ..ai.providers import interview_feedback, semantic_similarity
+from ..ai.providers import semantic_similarity
 from ..models import Record, User, db, timestamp
 from ..models.candidate import RECORD_TYPES
 from ..services import RESUME_FIELDS, analysis_pdf, extract, to_pdf
@@ -200,15 +200,16 @@ def upload():
     except (OSError, RuntimeError, KeyError):
         abort(400, "The document could not be opened.")
     if not result:
-        abort(400, "No readable text was found. Try a text-based PDF or DOCX.")
+        abort(400, "No readable text was found. If this PDF is a scan, use a searchable PDF or paste the resume text.")
+    preview = {"text": result[:30000], "truncated": len(result) > 30000}
     if request.path.endswith("/descriptions/upload"):
-        return {"text": result[:30000]}
+        return preview
     file.stream.seek(0)
     mime = ("application/pdf" if file.filename.lower().endswith(".pdf") else
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
     stored = storage().store(g.user.id, "resume-upload", secure_filename(file.filename) or "resume",
                              file.read(), mime)
-    return {"text": result[:30000], "file_id": stored.id}
+    return {**preview, "file_id": stored.id}
 
 
 @api.get("/files/<identifier>")
@@ -224,15 +225,47 @@ def stored_file(identifier):
 @private
 def analyze(identifier=None):
     data = payload()
-    if identifier:
-        saved = owned("resume", identifier).data
-        resume = "\n".join(f"{label}: {saved[key]}" for key, label in RESUME_FIELDS.items()
-                           if key not in {"name", "contact"} and saved.get(key))
-    else:
-        resume = value(data, "resume", 30000)
+    resume, _ = comparison_resume(data, identifier)
     description = value(data, "description", 30000)
     return ats_report(save("analysis", {**ats(resume, description), "resume_id": identifier,
                                         "semantic": semantic_similarity(resume, description)}))
+
+
+@api.post("/resumes/friendliness")
+@api.post("/resumes/<identifier>/friendliness")
+@private
+def resume_friendliness(identifier=None):
+    resume, _ = comparison_resume(payload(), identifier, include_contact=True)
+    return ats_friendliness(resume)
+
+
+def comparison_resume(data, identifier, *, include_contact=False):
+    if identifier:
+        saved = owned("resume", identifier).data
+        resume = "\n".join(f"{label}: {saved[key]}" for key, label in RESUME_FIELDS.items()
+                           if key != "name" and (include_contact or key != "contact") and saved.get(key))
+        if not resume:
+            abort(400, "Add content to this saved resume first.")
+        return resume, saved["name"]
+    return value(data, "resume", 30000), None
+
+
+@api.post("/analyses/compare")
+@private
+def compare_resumes():
+    data = payload()
+    description = value(data, "description", 30000)
+    results = []
+    for key, label in (("first", "Resume A"), ("second", "Resume B")):
+        entry = data.get(key)
+        if not isinstance(entry, dict):
+            abort(400, "Provide both resumes.")
+        resume, name = comparison_resume(entry, value(entry, "id", 36, required=False))
+        results.append({"name": name or label, **ats_report(ats(resume, description))})
+    first, second = results
+    return {"first": first, "second": second,
+            "gained": [term for term in second["matched"] if term not in first["matched"]],
+            "lost": [term for term in first["matched"] if term not in second["matched"]]}
 
 
 @api.get("/analyses")
@@ -349,7 +382,7 @@ def catalog():
 @private
 def interviews():
     if request.method == "GET":
-        return jsonify([item | {"criteria": None} for item in listing("interview")])
+        return jsonify([public_interview(item) for item in listing("interview")])
     data = payload()
     role, style = value(data, "role", 100), value(data, "style", 20)
     if role not in ROLES or style not in {"Technical", "HR"}:
@@ -358,10 +391,22 @@ def interviews():
     difficulty = value(data, "difficulty", 20, False) or "Standard"
     if level not in {"Entry level", "Experienced"} or difficulty not in {"Standard", "Advanced"}:
         abort(400, "Select an available experience level and difficulty.")
-    question, criteria = starting_question(role, style, level, difficulty, interview_history(role, style))
-    return save("interview", {"role": role, "style": style, "question": question,
-                              "level": level, "difficulty": difficulty,
-                              "criteria": criteria, "answers": [], "complete": False}) | {"criteria": None}
+    plan = session_questions(role, style, level, difficulty, interview_history(role, style))
+    question, criteria = plan[0]
+    return public_interview(save("interview", {"role": role, "style": style, "question": question,
+                                              "level": level, "difficulty": difficulty,
+                                              "criteria": criteria, "answers": [], "complete": False,
+                                              "question_plan": plan}))
+
+
+def public_interview(item):
+    plan = item.pop("question_plan", None)
+    if item["complete"]:
+        item["answers"] = [
+            answer | {"sample_answer": sample_answer(answer["question"], item["role"])}
+            for answer in item["answers"]
+        ]
+    return item | {"criteria": None, "question_count": len(plan) if plan else 3}
 
 
 def interview_history(role, style, exclude=None):
@@ -384,20 +429,48 @@ def interview(identifier):
             answer = value(payload(), "answer")
             score, covered, missing = evaluate(answer, data["criteria"])
             answers = [*data["answers"], {"question": data["question"], "answer": answer,
-                                          "score": score, "covered": covered, "missing": missing,
-                                          "feedback": interview_feedback(data["question"], answer, missing)}]
-            if len(answers) >= 3:
+                                          "score": score, "covered": covered, "missing": missing}]
+            plan = data.get("question_plan")
+            if len(answers) >= (len(plan) if plan else 3):
                 data = {**data, "answers": answers, "complete": True, "question": None}
             else:
-                question, criteria = follow_up(
+                question, criteria = plan[len(answers)] if plan else follow_up(
                     answers, missing, data, interview_history(data["role"], data["style"], record.id)
                 )
-                data = {**data, "answers": answers, "question": question,
-                        "criteria": criteria}
+                data = {**data, "answers": answers, "question": question, "criteria": criteria}
         else:
             data = {**data, "complete": True, "question": None}
         save("interview", data, record)
-    return record.public() | {"criteria": None}
+    result = public_interview(record.public())
+    if request.path.endswith("/report") and result["complete"]:
+        retry_model = RECORD_TYPES["interview_retry"]
+        retries = records("interview_retry").filter_by(interview_id=identifier).order_by(
+            retry_model.created, retry_model.id
+        )
+        latest = {retry.question_index: retry.public() for retry in retries}
+        for index, answer in enumerate(result["answers"]):
+            if index in latest:
+                answer["retry"] = latest[index]
+    return result
+
+
+@api.post("/interviews/<identifier>/retry/<int:index>")
+@private
+def retry_interview_question(identifier, index):
+    interview = owned("interview", identifier).data
+    if not interview["complete"]:
+        abort(409, "Finish the interview before retrying a question.")
+    if index >= len(interview["answers"]):
+        abort(404, "Interview answer not found.")
+    original = interview["answers"][index]
+    answer = value(payload(), "answer")
+    plan = dict(interview.get("question_plan") or ())
+    criteria = plan.get(original["question"]) or [*original.get("covered", []), *original.get("missing", [])]
+    if not criteria:
+        abort(409, "This question does not have a saved scoring rubric.")
+    score, covered, missing = evaluate(answer, criteria)
+    return save("interview_retry", {"interview_id": identifier, "question_index": index,
+                                    "answer": answer, "score": score, "covered": covered, "missing": missing})
 
 
 @api.get("/roadmaps")

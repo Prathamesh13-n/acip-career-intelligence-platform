@@ -32,6 +32,23 @@ class CandidateFlow(TestCase):
         self.assertEqual(response.status_code, status, response.get_data(as_text=True))
         return response.get_json()
 
+    def test_resume_friendliness_without_job_description(self):
+        fields = {
+            "name": "Test Candidate",
+            "contact": "candidate@example.test",
+            "experience": "Built a reporting workflow and measured query performance across three teams.",
+            "skills": "Python and SQL",
+            "education": "Bachelor of Science",
+        }
+        saved = self.request("/resumes", "POST", fields)
+        report = self.request(f"/resumes/{saved['id']}/friendliness", "POST", {})
+        self.assertEqual(report["score"], 100)
+        self.assertTrue(all(check["passed"] for check in report["checks"]))
+        report = self.request("/resumes/friendliness", "POST", {"resume": "Python developer"})
+        self.assertEqual(report["score"], 0)
+        self.assertEqual(sum(check["points"] for check in report["checks"]), 100)
+        self.request("/resumes/friendliness", "POST", {"resume": " "}, 400)
+
     def test_resume_ats_and_document_uploads(self):
         resume = self.request("/resumes", "POST", {"name": "Test Candidate", "skills": "Python, Git"})
         identifier = resume["id"]
@@ -46,6 +63,8 @@ class CandidateFlow(TestCase):
             text = "\n".join(page.get_text() for page in pdf)
         self.assertIn("1 of 2", text)
         self.assertIn("Practice and evidence checklist", text)
+        self.assertIn("Requirement priorities", text)
+        self.assertIn("Resume evidence", text)
         self.assertIsNone(self.request("/twin")["skills"][0]["score"])
         response = self.client.post(f"/api/resumes/{identifier}/download")
         self.assertTrue(response.data.startswith(b"%PDF"))
@@ -58,6 +77,14 @@ class CandidateFlow(TestCase):
         file.seek(0)
         docx = self.client.post("/api/resumes/upload", data={"file": (file, "resume.docx")})
         self.assertEqual(docx.json["text"], "Education and skills")
+        self.assertFalse(docx.json["truncated"])
+        with pymupdf.open() as blank:
+            blank.new_page()
+            unreadable = self.client.post("/api/resumes/upload", data={
+                "file": (BytesIO(blank.tobytes()), "no-text.pdf"),
+            })
+        self.assertEqual(unreadable.status_code, 400)
+        self.assertIn("No readable text", unreadable.json["error"])
         download = self.client.get("/api/files/" + docx.json["file_id"])
         self.assertTrue(download.data.startswith(b"PK"))
         invalid = self.client.post("/api/resumes/upload", data={"file": (BytesIO(b"broken"), "invalid.docx")})
@@ -76,6 +103,25 @@ class CandidateFlow(TestCase):
         self.assertEqual(full_report["score"], 100)
         self.assertEqual(full_report["required_count"], 5)
 
+    def test_ats_priorities_evidence_and_side_by_side(self):
+        description = ("Required skills:\n- Python\n- SQL\n- Great Expectations\n"
+                       "Preferred skills: Docker\nResponsibilities:\nUse Git.")
+        first = "Projects: Developed a Python tool and used Git."
+        second = "Skills: Python, SQL, Great Expectations and Docker"
+        report = self.request("/resumes/analyze", "POST", {"resume": first, "description": description})
+        self.assertEqual(report["details"]["priorities"], {
+            "Docker": "preferred", "Git": "unclassified", "great expectations": "required",
+            "Python": "required", "SQL": "required",
+        })
+        self.assertEqual(report["details"]["evidence"]["Python"]["match"], "Python")
+        self.assertEqual(self.request("/analyses")[0]["details"], report["details"])
+        comparison = self.request("/analyses/compare", "POST", {
+            "first": {"resume": first}, "second": {"resume": second}, "description": description,
+        })
+        self.assertEqual((comparison["first"]["score"], comparison["second"]["score"]), (40, 80))
+        self.assertEqual(comparison["gained"], ["Docker", "great expectations", "SQL"])
+        self.assertEqual(comparison["lost"], ["Git"])
+
     def test_evidence_interview_and_roadmap(self):
         assessment = self.request("/verification/generate", "POST", {"skill": "SQL"})
         self.assertEqual(self.request("/twin")["skills"][0]["status"], "Assessment Incomplete")
@@ -87,12 +133,26 @@ class CandidateFlow(TestCase):
         self.request("/verification/submit", "POST", {"id": assessment["id"], "answer": "Retry"}, 409)
         interview = self.request("/interviews/start", "POST", {"role": "Python Developer", "style": "HR"})
         path = f"/interviews/{interview['id']}/answer"
-        next_question = self.request(path, "POST", {"answer": "The situation involved a deadline."})
-        self.assertIn("action", next_question["question"])
-        self.request(path, "POST", {"answer": "I took action and got a result."})
-        report = self.request(path, "POST", {"answer": "Test the outcome and weigh the trade-off."})
-        self.assertTrue(report["complete"])
-        self.assertEqual(len(report["answers"]), 3)
+        self.assertIn(interview["question_count"], (5, 6))
+        self.assertNotIn("question_plan", interview)
+        retry_path = f"/interviews/{interview['id']}/retry/0"
+        self.request(retry_path, "POST", {"answer": "Try again early."}, 409)
+        for index in range(interview["question_count"]):
+            report = self.request(path, "POST", {"answer": "I took action and reviewed the result."})
+            self.assertEqual(report["complete"], index + 1 == interview["question_count"])
+        self.assertIsNone(report.get("question"))
+        self.assertEqual(len({answer["question"] for answer in report["answers"]}), interview["question_count"])
+        self.assertTrue(all(answer["sample_answer"] for answer in report["answers"]))
+        report_path = f"/interviews/{interview['id']}/report"
+        self.assertEqual(self.request(report_path), report)
+        self.assertEqual(self.request("/interviews")[0], report)
+        original = report["answers"][0]
+        retry_text = ", ".join(original["covered"] + original["missing"])
+        retry = self.request(retry_path, "POST", {"answer": retry_text})
+        self.assertEqual(retry["score"], 100)
+        self.assertEqual(self.request(report_path)["answers"][0], original | {"retry": retry})
+        self.assertEqual(self.request("/interviews")[0], report)
+        self.request(f"/interviews/{interview['id']}/retry/99", "POST", {"answer": retry_text}, 404)
         plan = self.request("/roadmaps/generate", "POST", {"role": "Python Developer"})
         self.assertEqual(plan["tasks"][-1]["skill"], "SQL")
         updated = self.request("/roadmaps/" + plan["id"], "PATCH", {"index": 0, "done": True})
@@ -125,9 +185,10 @@ class CandidateFlow(TestCase):
                 another = self.request(path, "POST", {"answer": "I would review the situation carefully."})
                 self.assertNotEqual(first_followup["question"], followup["question"])
                 self.assertEqual(len({second["question"], followup["question"], another["question"]}), 3)
-                report = self.request(path, "POST", {"answer": "I would test the result."})
+                for _ in range(second["question_count"] - 2):
+                    report = self.request(path, "POST", {"answer": "I would test the result."})
                 self.assertTrue(report["complete"])
-                self.assertEqual(len(report["answers"]), 3)
+                self.assertEqual(len(report["answers"]), second["question_count"])
 
     def test_company_tool_report_is_specific_and_survives_progress_updates(self):
         plan = self.request("/companies/microsoft/prepare", "POST", {"role": "Data Analyst"})

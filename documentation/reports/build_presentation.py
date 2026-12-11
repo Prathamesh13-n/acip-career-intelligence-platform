@@ -101,7 +101,7 @@ cards(page, [("Self-reported skill", "A saved resume creates a skills profile. A
              ("Evidence history", "The Digital Twin records rubric results, practical scores, dates and confidence. Repeat assessments show progress.")])
 
 page = slide("Career intelligence", "Prepare for a specific role and company")
-cards(page, [("Interviews", "Technical and HR sessions adapt follow-up questions to rubric gaps. Optional local model coaching adds written feedback."),
+cards(page, [("Interviews", "Technical and HR sessions draw five or six questions and show a rubric report."),
              ("Portfolio", "GitHub public repository analysis samples documentation, source and tests. Candidates explain the contribution in their own words."),
              ("Role planning", "Roadmaps prioritize evidence gaps. The public jobs feed links to Remotive. Company prep links to employer hiring guides.")])
 
@@ -112,7 +112,7 @@ cards(page, [("Docker Compose", "Launch one ACIP container with the React build 
 
 page = slide("Demo sequence", "Take one account through the full workflow")
 cards(page, [("1. Build and compare", "Register, set a target role, create a resume, export PDF and download the ATS comparison."),
-             ("2. Practice and prove", "Pass the SQL assessment, inspect the Digital Twin and answer an adaptive mock interview."),
+             ("2. Practice and prove", "Pass the SQL assessment, inspect the Digital Twin and complete a mock interview."),
              ("3. Plan and apply", "Review a GitHub project, create a roadmap, check company practice progress and save a listing.")])
 
 page = slide("Evaluation", "Where the evidence comes from")

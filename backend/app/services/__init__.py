@@ -83,6 +83,18 @@ def analysis_pdf(analysis):
     ]
     if analysis.get("semantic") is not None:
         sections.append(("Semantic similarity", f"{analysis['semantic']}% based on local text embeddings."))
+    if details := analysis.get("details"):
+        priorities = details["priorities"]
+        sections.append(("Requirement priorities", "\n".join(
+            f"{label.title()}: {sum(priorities.get(term) == label for term in matched)} matched; "
+            f"missing: {', '.join(term for term in missing if priorities.get(term) == label) or 'none'}."
+            for label in ("required", "preferred", "unclassified")
+        )))
+        if details["evidence"]:
+            sections.append(("Resume evidence", "\n".join(
+                f"{term}: {snippet['before']}{snippet['match']}{snippet['after']}"
+                for term, snippet in details["evidence"].items()
+            )))
     if analysis["suggestions"]:
         sections.append(("Resume review", "\n".join(analysis["suggestions"])))
     if analysis["next_steps"]:

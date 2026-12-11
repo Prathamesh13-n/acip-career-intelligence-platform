@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ArrowRight, CircleCheck, CircleMinus, Download, ExternalLink, Info } from 'lucide-react'
 import { api } from './api'
@@ -146,6 +146,27 @@ export function Resume() {
     </div></>
 }
 
+function AtsEvidence({ report }) {
+  if (!report.details) return null
+  const { priorities, evidence } = report.details
+  const all = [...report.matched, ...report.missing]
+  return <div className="subsection">
+    <h3>Requirement priorities</h3>
+    {['required', 'preferred', 'unclassified'].map(priority => {
+      const terms = all.filter(term => priorities[term] === priority)
+      const missing = terms.filter(term => report.missing.includes(term))
+      return <p key={priority}><strong>{priority[0].toUpperCase() + priority.slice(1)}:</strong>{' '}
+        {terms.length - missing.length} of {terms.length} matched.{missing.length > 0 && ' Missing: ' + missing.join(', ')}</p>
+    })}
+    {Object.keys(evidence).length > 0 && <details className="score-method">
+      <summary>Show resume evidence</summary>
+      {report.matched.length > Object.keys(evidence).length && <p>Showing evidence for the first 60 matched terms.</p>}
+      {Object.entries(evidence).map(([term, snippet]) => <p key={term}><strong>{term}:</strong>{' '}
+        “{snippet.before}<mark>{snippet.match}</mark>{snippet.after}”</p>)}
+    </details>}
+  </div>
+}
+
 export function Ats() {
   const resumes = useResource('/resumes')
   const history = useResource('/analyses')
@@ -153,36 +174,95 @@ export function Ats() {
   const [resume, setResume] = useState('')
   const [description, setDescription] = useState('')
   const [savedId, setSavedId] = useState('')
+  const [secondId, setSecondId] = useState('')
+  const [secondResume, setSecondResume] = useState('')
+  const [mode, setMode] = useState('friendliness')
+  const [friendliness, setFriendliness] = useState(null)
+  const [sideBySide, setSideBySide] = useState(false)
+  const [comparison, setComparison] = useState(null)
+  const [previews, setPreviews] = useState({})
   function compare(event) {
     const body = { ...formData(event), resume }
+    if (mode === 'friendliness') {
+      setFriendliness(null)
+      const path = savedId ? '/resumes/' + savedId + '/friendliness' : '/resumes/friendliness'
+      action.run(async () => setFriendliness(await api(path, { method: 'POST', body })))
+      return
+    }
+    setComparison(null)
+    if (sideBySide) {
+      action.run(async () => setComparison(await api('/analyses/compare', { method: 'POST', body: {
+        description, first: { id: savedId, resume }, second: { id: secondId, resume: secondResume },
+      } })))
+      return
+    }
     action.run(async () => append(history, await api(savedId ? '/resumes/' + savedId + '/analyze' : '/resumes/analyze', { method: 'POST', body })))
   }
-  function upload(event, isDescription = false) {
+  function upload(event, target = 'first') {
     const file = event.target.files[0]
     if (!file) return
     const body = new FormData()
     body.set('file', file)
     action.run(async () => {
-      const result = await api(isDescription ? '/descriptions/upload' : '/resumes/upload', { method: 'POST', body })
-      if (isDescription) setDescription(result.text)
+      const result = await api(target === 'description' ? '/descriptions/upload' : '/resumes/upload', { method: 'POST', body })
+      setPreviews(current => ({ ...current, [target]: { name: file.name, ...result } }))
+      if (target === 'description') setDescription(result.text)
+      else if (target === 'second') setSecondResume(result.text)
       else {
         setSavedId('')
         setResume(result.text)
       }
-    }, isDescription ? 'Job description text extracted.' : 'Resume text extracted.')
+    }, 'Text extracted. Review the preview before submitting.')
     event.target.value = ''
   }
-  return <><Header title="ATS Analyzer" description="Estimate how closely your resume matches a specific job description." />
-    <div className="two-columns"><form className="panel" onSubmit={compare}>
+  function preview(target) {
+    const result = previews[target]
+    if (!result) return null
+    const headings = ['experience', 'education', 'skills'].filter(section =>
+      new RegExp('^\\s*' + section + '\\s*[:\\n]|^\\s*(?:work|professional|technical) ' + section + '\\b', 'im').test(result.text))
+    return <p className="cell-note">Extraction preview from {result.name}: {result.text.length} characters.
+      {result.truncated && ' Only the first 30,000 characters are included.'}
+      {target !== 'description' && (headings.length ? ' Headings detected: ' + headings.join(', ') + '.'
+        : ' No standard Experience, Education, or Skills heading was detected. Check the extracted text below.')}</p>
+  }
+  return <><Header title="ATS Analyzer" description="Check your resume for ATS readability or compare it with a job description." />
+    <div className="two-columns"><form className="panel" onSubmit={compare} onChange={() => setFriendliness(null)}>
       <State action={action} resource={resumes} />
+      <label>Check type<select value={mode} disabled={action.busy} onChange={event => setMode(event.target.value)}>
+        <option value="friendliness">ATS friendliness (resume only)</option>
+        <option value="match">Job match</option>
+      </select></label>
       <label>Use a saved resume<select value={savedId} onChange={event => setSavedId(event.target.value)}><option value="">Use pasted or uploaded text</option>{resumes.value?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-      {!savedId && <><label>Upload a PDF or DOCX<input type="file" accept=".pdf,.docx" onChange={upload} disabled={action.busy} /></label>
+      {!savedId && <><label>Upload a PDF or DOCX<input type="file" accept=".pdf,.docx" onChange={event => upload(event)} disabled={action.busy} /></label>
+        {preview('first')}
         <label>Resume text<textarea rows={7} maxLength={30000} required value={resume} onChange={event => setResume(event.target.value)} /></label></>}
-      <label>Upload job description<input type="file" accept=".pdf,.docx" onChange={event => upload(event, true)} disabled={action.busy} /></label>
-      <label>Job description<textarea name="description" required maxLength={30000} rows={8} value={description} onChange={event => setDescription(event.target.value)} /></label>
-      <Submit busy={action.busy}>Compare resume</Submit>
-    </form><div className="stack"><State resource={history} />
-      {history.value?.length === 0 && <article className="panel"><h2>Comparison report</h2><p>Your report will appear after you submit a comparison.</p></article>}
+      {mode === 'match' && <><label className="check-label"><input type="checkbox" checked={sideBySide} disabled={action.busy} onChange={event => { setSideBySide(event.target.checked); setComparison(null) }} /> Compare two resume versions</label>
+      {sideBySide && <div className="subsection"><label>Resume B<select value={secondId} onChange={event => setSecondId(event.target.value)}><option value="">Use pasted or uploaded text</option>{resumes.value?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+        {!secondId && <><label>Upload resume B<input type="file" accept=".pdf,.docx" onChange={event => upload(event, 'second')} disabled={action.busy} /></label>{preview('second')}
+          <label>Resume B text<textarea rows={5} maxLength={30000} required value={secondResume} onChange={event => setSecondResume(event.target.value)} /></label></>}
+      </div>}
+      <label>Upload job description<input type="file" accept=".pdf,.docx" onChange={event => upload(event, 'description')} disabled={action.busy} /></label>
+      {preview('description')}
+      <label>Job description<textarea name="description" required maxLength={30000} rows={8} value={description} onChange={event => setDescription(event.target.value)} /></label></>}
+      <Submit busy={action.busy}>{mode === 'friendliness' ? 'Check ATS friendliness' : sideBySide ? 'Compare both resumes' : 'Compare resume'}</Submit>
+    </form><div className="stack">{mode === 'friendliness' ? <article className="panel">
+      <h2>ATS friendliness report</h2>
+      {friendliness ? <><p className="score"><strong>{friendliness.score}/100</strong></p>
+        <p>This estimate checks the available resume text. It cannot verify visual layout or predict how an employer's ATS will process the file.</p>
+        <ul className="plain-list">{friendliness.checks.map(check => <li key={check.label}>
+          <div><strong>{check.label}</strong>{!check.passed && <span>{check.tip}</span>}</div>
+          <span>{check.passed ? check.points : 0}/{check.points} points</span>
+        </li>)}</ul>
+      </> : <p>Upload, paste, or select a saved resume to see your score and checklist.</p>}
+    </article> : <><State resource={history} />
+      {comparison && <article className="panel"><h2>Resume comparison</h2><p>Both resumes were checked against the same job description. This comparison is displayed here for the current session.</p>
+        <div className="two-columns">{[comparison.first, comparison.second].map((report, index) => <div key={index}><h3>{index === 0 ? 'A' : 'B'} · {report.name}</h3>
+          <p><strong>{report.score == null ? 'Unavailable' : report.score + '%'}</strong> · {report.matched.length} of {report.required_count} matched</p>
+          <p><strong>Matched:</strong> {report.matched.join(', ') || 'None'}</p><p><strong>Missing:</strong> {report.missing.join(', ') || 'None'}</p>
+          <AtsEvidence report={report} /></div>)}</div>
+        <div className="subsection"><p><strong>Gained in B:</strong> {comparison.gained.join(', ') || 'None'}</p><p><strong>Lost in B:</strong> {comparison.lost.join(', ') || 'None'}</p></div>
+      </article>}
+      {!comparison && history.value?.length === 0 && <article className="panel"><h2>Comparison report</h2><p>Your report will appear after you submit a comparison.</p></article>}
       {history.value?.map(item => <article className="panel" key={item.id}>
         <p className="eyebrow">{new Date(item.created).toLocaleDateString()} · ATS COMPARISON REPORT</p><h2 className="score">{item.score == null ? 'Unavailable' : item.score + '%'}</h2>
         {item.resume_id && <p><strong>Saved resume:</strong> {resumes.value?.find(resume => resume.id === item.resume_id)?.name || 'Saved resume'}</p>}
@@ -195,11 +275,13 @@ export function Ats() {
         </details>
         {item.semantic != null && <p>Local semantic similarity: <strong>{item.semantic}%</strong></p>}
         <div className="subsection"><h3 className="icon-heading"><CircleCheck size={17} /> Matched terms</h3><p>{item.matched.join(', ') || 'None found'}</p><h3 className="icon-heading"><CircleMinus size={17} /> Missing terms</h3><p>{item.missing.join(', ') || 'None identified'}</p></div>
+        <AtsEvidence report={item} />
         {item.suggestions.length > 0 && <div className="subsection"><h3>Resume review</h3><ul>{item.suggestions.map(suggestion => <li key={suggestion}>{suggestion}</li>)}</ul></div>}
         {!!item.next_steps?.length && <div className="subsection"><h3>Practice and evidence checklist</h3><p>After practicing, add evidence only for skills you can demonstrate.</p>
           <ul className="plain-list">{item.next_steps.map(step => <li key={step.term}><div><strong>{step.term}</strong><span>{step.practice}</span></div></li>)}</ul>
         </div>}
         <button type="button" className="button outline" disabled={action.busy} onClick={() => action.run(async () => downloadPdf(await api('/analyses/' + item.id + '/download', { method: 'POST' }), 'ats-report.pdf'))}><Download size={16} /> Download report</button></article>)}
+    </>}
     </div></div></>
 }
 
@@ -286,6 +368,17 @@ export function Interviews() {
   const action = useAction()
   const [active, setActive] = useState(null)
   const [answer, setAnswer] = useState('')
+  const report = useRef(null)
+  const reportId = active?.complete ? active.id : null
+  useEffect(() => {
+    if (reportId) report.current?.focus()
+  }, [reportId])
+  function openSession(item) {
+    action.run(async () => {
+      setActive(await api('/interviews/' + item.id + (item.complete ? '/report' : '/question')))
+      setAnswer('')
+    })
+  }
   function start(event) {
     const body = formData(event)
     action.run(async () => {
@@ -304,32 +397,63 @@ export function Interviews() {
       setAnswer('')
     })
   }
-  return <><Header title="Mock Interviews" description="Practice a role-based technical or HR interview with adaptive follow-up questions." />
-    <div className="two-columns"><article className="panel"><h2>Start an interview</h2><State action={action} resource={catalog} /><form onSubmit={start}>
+  function retry(event, index) {
+    const body = formData(event)
+    const form = event.currentTarget
+    action.run(async () => {
+      const result = await api('/interviews/' + active.id + '/retry/' + index, { method: 'POST', body })
+      setActive(current => ({ ...current, answers: current.answers.map((item, position) =>
+        index === position ? { ...item, retry: result } : item) }))
+      form.reset()
+    })
+  }
+  return <><Header title="Mock Interviews" description="Practice five or six questions in a technical or HR interview and review your scores afterward." />
+    <div className="two-columns"><article className="panel"><h2>Start an interview</h2><State resource={catalog} /><form onSubmit={start}>
       <Select label="Target role" name="role" options={catalog.value?.roles || []} />
       <Select label="Interview type" name="style" options={['Technical', 'HR']} />
       <Select label="Experience level" name="level" options={['Entry level', 'Experienced']} />
       <Select label="Difficulty" name="difficulty" options={['Standard', 'Advanced']} />
       <Submit busy={action.busy || !history.value}>Start interview</Submit>
     </form>
-    {active && <div className="subsection"><h3>{active.role} · {active.style}</h3>
-      {!active.complete && <form onSubmit={respond}><p>Question {active.answers.length + 1} of 3</p><p><strong>{active.question}</strong></p>
+    <section className="subsection"><h2>Interview history</h2><State resource={history} />
+      {history.value?.length === 0 && <p>Your practice sessions will appear here.</p>}
+      <ul className="plain-list">{history.value?.map(item => <li key={item.id}><strong>{item.role} · {item.style}</strong><button type="button" className="text-button" disabled={action.busy} onClick={() => openSession(item)}>{item.complete ? 'View report' : 'Continue'}</button></li>)}</ul>
+    </section></article>
+    <article className="panel">
+      <State action={action} />
+      {!active && <><h2>Interview session</h2><p>Start an interview or open one from your history.</p></>}
+      {active && <div><h3>{active.role} · {active.style}</h3>
+      {!active.complete && <form onSubmit={respond}><p>Question {active.answers.length + 1} of {active.question_count ?? 3}</p><p><strong>{active.question}</strong></p>
         <label>Your answer<textarea required rows={6} maxLength={10000} value={answer} onChange={event => setAnswer(event.target.value)} /></label><Submit busy={action.busy}>Submit answer</Submit></form>}
-      {active.complete && <div className="subsection"><h3>Interview report</h3>
-        <p>{active.answers.length ? <><strong>{Math.round(active.answers.reduce((total, item) => total + item.score, 0) / active.answers.length)}% average rubric coverage.</strong> {active.answers.length} of 3 questions answered.</> : 'No questions were answered.'}</p>
+      {active.complete && <div><h2 ref={report} tabIndex={-1}>Interview report</h2>
+        <p>{active.answers.length ? <><strong>{Math.round(active.answers.reduce((total, item) => total + item.score, 0) / active.answers.length)}% average rubric coverage.</strong> {active.answers.length} of {active.question_count ?? 3} questions answered.</> : 'No questions were answered.'}</p>
         <p>Use the rubric topics below to practice more specific examples for your next session.</p>
       </div>}
-      {active.answers.map((item, index) => <div className="subsection" key={index}><strong>{index + 1}. {item.question}</strong><p>{item.score}% rubric coverage</p>
+      {active.complete && active.answers.map((item, index) => <div className="subsection" key={active.id + '-' + index}><strong>{index + 1}. {item.question}</strong><p>{item.score}% rubric coverage</p>
         <p><strong>Covered:</strong> {item.covered?.join(', ') || 'No rubric topics detected'}</p>
-        <p><strong>Practice next:</strong> {item.missing.length ? item.missing.join(', ') : 'All rubric topics were mentioned'}</p>
+        <p><strong>Practice next:</strong> {item.missing?.length ? item.missing.join(', ') : 'All rubric topics were mentioned'}</p>
         <details><summary>Review your answer</summary><p className="preserve">{item.answer}</p></details>
+        <details><summary>{item.sample_answer ? 'View sample answer' : 'View answer outline'}</summary>
+          {item.sample_answer ? <p>{item.sample_answer}</p> :
+            <p>Describe the situation, explain your decision, and show how you would verify the result.</p>}
+          {Boolean(item.covered?.length || item.missing?.length) && <p><strong>Rubric topics:</strong> {[...(item.covered ?? []), ...(item.missing ?? [])].join(', ')}</p>}
+        </details>
+        {Boolean(item.covered?.length || item.missing?.length) && <details>
+          <summary>Retry this question</summary>
+          <form onSubmit={event => retry(event, index)}>
+            <label>New answer<textarea name="answer" required rows={4} maxLength={10000} /></label>
+            <Submit busy={action.busy}>Score retry</Submit>
+          </form>
+        </details>}
+        {item.retry && <div className="subsection" aria-live="polite">
+          <p><strong>Latest retry: {item.retry.score}% rubric coverage</strong></p>
+          <p><strong>Covered:</strong> {item.retry.covered.join(', ') || 'No rubric topics detected'}</p>
+          <p><strong>Practice next:</strong> {item.retry.missing.join(', ') || 'All rubric topics were mentioned'}</p>
+          <details><summary>Review your retry answer</summary><p className="preserve">{item.retry.answer}</p></details>
+        </div>}
         {item.feedback && <p><strong>AI coaching</strong> {item.feedback}</p>}
       </div>)}
-    </div>}</article>
-    <article className="panel"><h2>Interview history</h2><State resource={history} />
-      {history.value?.length === 0 && <p>Your practice sessions will appear here.</p>}
-      <ul className="plain-list">{history.value?.map(item => <li key={item.id}><strong>{item.role} · {item.style}</strong><button type="button" className="text-button" onClick={() => { setActive(item); setAnswer('') }}>{item.complete ? 'View report' : 'Continue'}</button></li>)}</ul>
-    </article></div></>
+    </div>}</article></div></>
 }
 
 export function Projects() {

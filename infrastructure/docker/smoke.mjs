@@ -58,8 +58,24 @@ if (mode === 'verify') {
     assert.equal(assessment.method, 'Dataset exercise')
   }
   const interview = await post('/api/interviews/start', { role: 'Backend Developer', style: 'HR' })
-  const followUp = await post('/api/interviews/' + interview.id + '/answer', { answer: 'The situation involved a deadline.' })
-  assert.match(followUp.question, /action/)
+  assert.ok([5, 6].includes(interview.question_count))
+  const session = '/api/interviews/' + interview.id
+  const questions = new Set()
+  let current = interview
+  for (let index = 0; index < interview.question_count; index++) {
+    assert.ok(current.question)
+    questions.add(current.question)
+    current = await post(session + '/answer', { answer: 'I prioritized the work and reviewed the result.' })
+  }
+  assert.equal(questions.size, interview.question_count)
+  assert.equal(current.complete, true)
+  assert.deepEqual(await request(session + '/report'), current)
+  const original = current.answers[0]
+  assert.ok(original.sample_answer)
+  const retry = await post(session + '/retry/0', { answer: [...original.covered, ...original.missing].join(', ') })
+  assert.equal(retry.score, 100)
+  const reopened = await request(session + '/report')
+  assert.deepEqual(reopened.answers[0], { ...original, retry })
   const repeat = await post('/api/interviews/start', { role: 'Backend Developer', style: 'HR' })
   assert.notEqual(repeat.question, interview.question)
   const project = await post('/api/projects', { url: 'https://github.com/pallets/flask', explanation: 'Smoke test evidence attachment.' })

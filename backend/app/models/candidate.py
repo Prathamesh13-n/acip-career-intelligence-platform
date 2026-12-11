@@ -40,13 +40,14 @@ class Resume(CandidateRecord, db.Model):
 
 
 class ResumeAnalysis(CandidateRecord, db.Model):
-    fields = ("score", "matched", "missing", "suggestions", "resume_id", "semantic")
+    fields = ("score", "matched", "missing", "suggestions", "resume_id", "semantic", "details")
     score = db.Column(db.Integer)
     matched = db.Column(db.JSON, nullable=False)
     missing = db.Column(db.JSON, nullable=False)
     suggestions = db.Column(db.JSON, nullable=False)
     resume_id = db.Column(db.String(36), db.ForeignKey("resume.id"), index=True)
     semantic = db.Column(db.Integer)
+    details = db.Column(db.JSON)
 
 
 class AssessmentAttempt(CandidateRecord, db.Model):
@@ -65,7 +66,7 @@ class AssessmentAttempt(CandidateRecord, db.Model):
 
 
 class Interview(CandidateRecord, db.Model):
-    fields = ("role", "style", "level", "difficulty", "question", "criteria", "answers", "complete")
+    fields = ("role", "style", "level", "difficulty", "question", "criteria", "answers", "complete", "question_plan")
     role = db.Column(db.String(100), nullable=False)
     style = db.Column(db.String(20), nullable=False)
     level = db.Column(db.String(20))
@@ -74,6 +75,17 @@ class Interview(CandidateRecord, db.Model):
     criteria = db.Column(db.JSON, nullable=False)
     answers = db.Column(db.JSON, nullable=False)
     complete = db.Column(db.Boolean, nullable=False)
+    question_plan = db.Column(db.JSON)
+
+
+class InterviewRetry(CandidateRecord, db.Model):
+    fields = ("interview_id", "question_index", "answer", "score", "covered", "missing")
+    interview_id = db.Column(db.String(36), db.ForeignKey("interview.id"), nullable=False, index=True)
+    question_index = db.Column(db.Integer, nullable=False)
+    answer = db.Column(db.Text, nullable=False)
+    score = db.Column(db.Integer, nullable=False)
+    covered = db.Column(db.JSON, nullable=False)
+    missing = db.Column(db.JSON, nullable=False)
 
 
 class Roadmap(CandidateRecord, db.Model):
@@ -143,6 +155,7 @@ RECORD_TYPES = {
     "analysis": ResumeAnalysis,
     "assessment": AssessmentAttempt,
     "interview": Interview,
+    "interview_retry": InterviewRetry,
     "roadmap": Roadmap,
     "project": Project,
     "application": JobApplication,

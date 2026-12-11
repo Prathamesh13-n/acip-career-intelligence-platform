@@ -28,7 +28,7 @@ The user owns resumes, comparison reports, assessment attempts, interviews, proj
 | ATS Analyzer | PDF and DOCX text extraction, uploaded or pasted description, estimated score, missing terms and report PDF |
 | Digital Twin | Skill status, score, source, confidence, date and history |
 | Skill Verification | Bounded SQL execution, dataset exercises for Python, Excel and Statistics, and written scenarios |
-| Interviews | Technical and HR interviews with follow-ups based on rubric gaps and optional model feedback |
+| Interviews | Technical and HR sessions with five or six randomly selected questions and a rubric report |
 | Projects | GitHub identity connection when configured, bounded public repository review, reflection and private attachments |
 | Career planning | Role skill gaps, ordered learning tasks, related roles, public job search, listing saves and application statuses |
 | Company preparation | Official hooks for Amazon, Google and Microsoft, generated practice plans and task progress |

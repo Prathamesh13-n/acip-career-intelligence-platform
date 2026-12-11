@@ -73,8 +73,8 @@ ATS_SKILLS = {
 }
 
 SKILL_LIST = re.compile(
-    r"^\s*(?:(?:required|preferred|technical) +)?(?:skills|tools|technologies)\s*:\s*(.+)$",
-    re.I | re.M,
+    r"^(?:(?:required|preferred|technical) +)?(?:skills|tools|technologies)\s*:\s*(.*)$",
+    re.I,
 )
 
 
@@ -101,7 +101,7 @@ def comparison_terms(description):
     skills.update(ATS_SKILLS)
     variants = {name: skill_pattern((name, *aliases)) for name, aliases in skills.items()}
     required = {name: pattern for name, pattern in variants.items() if pattern.search(description)}
-    for line in SKILL_LIST.findall(description):
+    for line in explicit_skill_lists(description):
         for segment in re.split(r"[,;|]", line):
             term = segment.strip(" .\t")
             if (not term or len(term) > 48 or len(term.split()) > 4
@@ -117,6 +117,49 @@ def comparison_terms(description):
               "this", "job", "role", "work", "must", "can", "required", "preferred", "skills"}
     extracted = {term.rstrip("./-") for term in (keywords(description) or terms(description))}
     return {term: skill_pattern((term,)) for term in extracted - common if len(term) > 2}
+
+
+def explicit_skill_lists(description):
+    in_list = False
+    for line in description.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        header = SKILL_LIST.fullmatch(line.lstrip("# "))
+        if header:
+            in_list = True
+            yield header[1]
+        elif in_list and line.startswith(("- ", "* ", "• ")):
+            yield line[2:]
+        else:
+            in_list = False
+
+
+def ats_friendliness(resume):
+    def heading(pattern):
+        return bool(re.search(rf"^\s*(?:{pattern})[ \t]*(?::|$)", resume, re.IGNORECASE | re.MULTILINE))
+
+    checks = [
+        ("Readable text", 25,
+         len(re.findall(r"\b[^\W\d_]{2,}\b", resume)) >= 12 and "\ufffd" not in resume,
+         "Use a searchable PDF or DOCX and check that the extracted text is complete."),
+        ("Email address", 15, bool(re.search(r"\b[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+\b", resume)),
+         "Add a professional email address as plain text."),
+        ("Experience or projects heading", 25,
+         heading(r"(?:(?:work|professional|relevant) )?experience|(?:selected |academic )?projects|employment(?: history)?"),
+         "Use a standard heading such as Experience or Projects."),
+        ("Skills heading", 20, heading(r"(?:technical |core |relevant )?skills|core competencies"),
+         "Use a Skills heading and list the tools you can demonstrate."),
+        ("Education heading", 15, heading(r"education(?: and training)?|academic qualifications"),
+         "Use an Education heading for your relevant qualifications or training."),
+    ]
+    return {
+        "score": sum(points for _, points, passed, _ in checks if passed),
+        "checks": [
+            {"label": label, "points": points, "passed": passed, "tip": tip}
+            for label, points, passed, tip in checks
+        ],
+    }
 
 
 def ats(resume, description):
@@ -135,7 +178,71 @@ def ats(resume, description):
     return {
         "score": round(100 * len(found) / len(required)) if required else None,
         "matched": found, "missing": missing, "suggestions": suggestions,
+        "details": {
+            "priorities": requirement_priorities(description, required),
+            "evidence": {term: resume_evidence(resume, required[term]) for term in found[:60]},
+        },
     }
+
+
+PRIORITY = re.compile(
+    r"\b(not (?:strictly )?required|required|requirements|must(?:[- ]have)?|mandatory|minimum qualifications|"
+    r"preferred|nice[- ]to[- ]have|optional|desirable)\b", re.I,
+)
+
+
+def requirement_priorities(description, patterns):
+    labels = {term: set() for term in patterns}
+    section = None
+    for line in description.splitlines():
+        clean = line.strip().strip("#* ").strip()
+        if not clean:
+            continue
+        heading = re.fullmatch(r"([\w -]{2,50}):?", clean)
+        marker = PRIORITY.search(clean)
+        if heading and (marker or clean.endswith(":") or line.lstrip().startswith("#")) and not any(
+            pattern.search(clean) for pattern in patterns.values()
+        ):
+            section = priority_name(marker) if marker else None
+            continue
+        prefix, separator, _ = clean.partition(":")
+        if separator and (label := PRIORITY.search(prefix)):
+            section = priority_name(label)
+        clauses = []
+        for part in re.split(r";|(?<=[.!?])\s+", clean):
+            comma_parts = part.split(",")
+            if len(comma_parts) > 1 and all(PRIORITY.search(item) for item in comma_parts):
+                clauses.extend(comma_parts)
+            else:
+                clauses.append(part)
+        for clause in clauses:
+            markers = {priority_name(item) for item in PRIORITY.finditer(clause)}
+            priority = next(iter(markers)) if len(markers) == 1 else section if not markers else None
+            if priority:
+                for term, pattern in patterns.items():
+                    if pattern.search(clause):
+                        labels[term].add(priority)
+    return {term: next(iter(options)) if len(options) == 1 else "unclassified"
+            for term, options in labels.items()}
+
+
+def priority_name(marker):
+    label = marker.group().lower()
+    if label.startswith("not "):
+        return None
+    return "preferred" if label.startswith(("preferred", "nice", "optional", "desirable")) else "required"
+
+
+def resume_evidence(resume, pattern):
+    match = pattern.search(resume)
+    line_start = resume.rfind("\n", 0, match.start()) + 1
+    line_end = resume.find("\n", match.end())
+    if line_end < 0:
+        line_end = len(resume)
+    start = max(line_start, match.start() - 100)
+    end = min(line_end, match.end() + 100)
+    return {"before": ("…" if start > line_start else "") + resume[start:match.start()],
+            "match": match.group(), "after": resume[match.end():end] + ("…" if end < line_end else "")}
 
 
 def ats_report(analysis):
